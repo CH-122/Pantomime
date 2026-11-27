@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Agent SDK 演示宿主页</title>
+    <style>
+      :root {
+        font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        color: #1c1915;
+        background: #f3efe6;
+      }
+      body {
+        margin: 0;
+        padding: 32px;
+      }
+      h1 {
+        margin-top: 0;
+      }
+      .card {
+        max-width: 520px;
+        background: #fffdf8;
+        border: 1px solid #d9d0c1;
+        border-radius: 14px;
+        padding: 18px;
+      }
+      label {
+        display: block;
+        margin: 12px 0 6px;
+        color: #6b645a;
+        font-size: 13px;
+      }
+      input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid #d9d0c1;
+        font: inherit;
+      }
+      button {
+        margin-top: 14px;
+        margin-right: 8px;
+        padding: 8px 14px;
+        border-radius: 8px;
+        border: 1px solid #0f6b5c;
+        background: #0f6b5c;
+        color: #fff;
+        font: inherit;
+        cursor: pointer;
+      }
+      .ghost {
+        background: #fff;
+        color: #1c1915;
+        border-color: #d9d0c1;
+      }
+      #route {
+        margin-top: 10px;
+        color: #6b645a;
+        font-size: 13px;
+      }
+      #log {
+        margin-top: 16px;
+        white-space: pre-wrap;
+        color: #6b645a;
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>模拟宿主：校本课程</h1>
+    <p>带 <code>data-agent-id</code> 锚点，供 SDK 虚拟鼠标点击 / 填写。</p>
+
+    <div class="card">
+      <button type="button" class="ghost" data-agent-id="join-course-btn">
+        加入课程
+      </button>
+      <label for="code">班级码</label>
+      <input id="code" data-agent-id="join-course-code-input" placeholder="请输入班级码" />
+      <button type="button" data-agent-id="join-course-submit">提交</button>
+      <div id="route">当前路由：/workbench/school-course</div>
+      <div id="log"></div>
+    </div>
+
+    <div id="agent-root"></div>
+    <script type="module" src="./demo-main.tsx"></script>
+  </body>
+</html>

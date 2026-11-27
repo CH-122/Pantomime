@@ -1,0 +1,57 @@
+# 持久化根目录：宿主机 /var/pantomime（可用 PANTOMIME_DATA_DIR 覆盖）
+#   postgres/  — 数据库文件
+#   logs/      — 服务日志（预留）
+#   uploads/   — 上传/扫描产物（预留）
+
+services:
+  # PostgreSQL：存草稿 / 已发布 Manifest
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pantomime}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pantomime}
+      POSTGRES_DB: ${POSTGRES_DB:-pantomime}
+    ports:
+      - '${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      - ${PANTOMIME_DATA_DIR:-/var/pantomime}/postgres:/var/lib/postgresql/data
+      # 仅数据目录首次为空时执行 db/init/*.sql
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'pg_isready -U ${POSTGRES_USER:-pantomime} -d ${POSTGRES_DB:-pantomime}',
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # NestJS 业务服务：治理 API + 后续 Chat
+  agent-server:
+    build:
+      context: .
+      dockerfile: packages/agent-server/Dockerfile
+    environment:
+      # 容器内固定走 compose 服务名 postgres（忽略宿主机 .env 里的 localhost）
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pantomime}:${POSTGRES_PASSWORD:-pantomime}@postgres:5432/${POSTGRES_DB:-pantomime}
+      PORT: ${PORT:-8787}
+      NODE_ENV: ${NODE_ENV:-production}
+      PANTOMIME_DATA_DIR: /var/pantomime
+    ports:
+      - '${PORT:-8787}:8787'
+    volumes:
+      - ${PANTOMIME_DATA_DIR:-/var/pantomime}/logs:/var/pantomime/logs
+      - ${PANTOMIME_DATA_DIR:-/var/pantomime}/uploads:/var/pantomime/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # 可选：浏览器看库（docker compose --profile tools up）
+  adminer:
+    image: adminer:4
+    profiles: ['tools']
+    ports:
+      - '8080:8080'
+    depends_on:
+      - postgres

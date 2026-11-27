@@ -1,0 +1,26 @@
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { join } from 'node:path';
+import { DatabaseModule } from './database/database.module';
+import { HealthModule } from './health/health.module';
+import { GovernanceModule } from './governance/governance.module';
+import { RuntimeModule } from './runtime/runtime.module';
+
+/** 应用根模块：配置 / 数据库 / 健康检查 / 治理 / 运行时 */
+@Module({
+  imports: [
+    ConfigModule.forRoot({
+      isGlobal: true,
+      envFilePath: [
+        join(process.cwd(), '../../.env'),
+        join(process.cwd(), '.env'),
+        '.env',
+      ],
+    }),
+    DatabaseModule,
+    HealthModule,
+    GovernanceModule,
+    RuntimeModule,
+  ],
+})
+export class AppModule {}

@@ -1,0 +1,5 @@
+packages:
+  - "libs/*"
+  - "packages/*"
+allowBuilds:
+  esbuild: true

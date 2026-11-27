@@ -1,0 +1,47 @@
+{
+  "platformId": "athena",
+  "draftId": "draft-join-course-001",
+  "scanId": "manual-001",
+  "createdAt": "2026-11-27T00:00:00.000Z",
+  "features": [
+    {
+      "featureId": "course.join_by_code",
+      "title": "加入课程",
+      "description": "通过班级码加入课程",
+      "parameters": {
+        "type": "object",
+        "properties": { "classCode": { "type": "string" } },
+        "required": ["classCode"]
+      },
+      "enabled": true,
+      "source": "human",
+      "steps": [
+        {
+          "stepId": "s1",
+          "action": "navigate",
+          "route": "/workbench/school-course",
+          "sensitivity": "none"
+        },
+        {
+          "stepId": "s2",
+          "action": "click",
+          "anchor": "join-course-btn",
+          "sensitivity": "none"
+        },
+        {
+          "stepId": "s3",
+          "action": "fill",
+          "anchor": "join-course-code-input",
+          "paramBinding": "classCode",
+          "sensitivity": "none"
+        },
+        {
+          "stepId": "s4",
+          "action": "click",
+          "anchor": "join-course-submit",
+          "sensitivity": "confirm"
+        }
+      ]
+    }
+  ]
+}
