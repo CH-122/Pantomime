@@ -25,7 +25,7 @@ export default defineConfig({
       fileName: () => 'agent-sdk.js',
     },
     rollupOptions: {
-      // 全部内联，不 external react
+      // 全部内联，不 external react（mermaid 运行时走 CDN，不打进包）
       external: [],
       output: {
         assetFileNames: (asset) =>

@@ -9,8 +9,15 @@ export {
 } from './a11y/scanPageRegions';
 export type { ScanPageRegionsOptions } from './a11y/scanPageRegions';
 export { AgentWidget } from './widget/AgentWidget';
+export type {
+  AgentWidgetProps,
+  WidgetPosition,
+} from './widget/AgentWidget';
 export { mountAgentWidget } from './widget/mountAgentWidget';
-export type { MountedAgentWidget } from './widget/mountAgentWidget';
+export type {
+  MountedAgentWidget,
+  MountAgentWidgetOptions,
+} from './widget/mountAgentWidget';
 export { postChat, streamChat, postChatSync } from './chat/client';
 export type {
   StreamChatHandlers,

@@ -13,6 +13,9 @@ import { mountAgentWidget } from '@pantomime/agent-sdk'
 const handle = mountAgentWidget(document.getElementById('agent')!, {
   platformId: 'pantomime',
   apiBaseUrl: 'http://127.0.0.1:8787',
+  // defaultOpen: false,       // 默认收起
+  // draggable: true,          // false 固定 FAB
+  // persistPosition: true,    // 记住拖动位置
 })
 ```
 

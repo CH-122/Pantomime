@@ -1,10 +1,13 @@
 import {
   createElement,
+  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
   type FormEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactElement,
 } from 'react';
 import type {
@@ -20,6 +23,11 @@ import {
 import { postChat } from '../chat/client';
 import { UiExecutor } from '../executor/uiExecutor';
 import type { PageRegion } from '@pantomime/agent-protocol';
+import {
+  enhanceMermaidDiagrams,
+  renderMarkdown,
+  statusLabelFromPhase,
+} from './renderMarkdown';
 import './styles.css';
 
 interface ChatMessage {
@@ -28,23 +36,176 @@ interface ChatMessage {
   text: string;
 }
 
-export interface AgentWidgetProps extends AgentEmbedOptions {
-  /** 挂载后默认展开 */
-  defaultOpen?: boolean;
+export interface WidgetPosition {
+  left: number;
+  top: number;
 }
+
+export interface AgentWidgetProps extends AgentEmbedOptions {
+  /** 挂载后默认展开，默认 false（收起为 FAB） */
+  defaultOpen?: boolean;
+  /** 是否可拖动，默认 true；false 时固定 */
+  draggable?: boolean;
+  /** 是否用 localStorage 记住位置，默认 true */
+  persistPosition?: boolean;
+  /** 初始位置（top-left）；开启持久化且有缓存时缓存优先 */
+  position?: WidgetPosition;
+}
+
+interface DragSession {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  origLeft: number;
+  origTop: number;
+  width: number;
+  height: number;
+  moved: boolean;
+  /** 拖动的是展开面板时，需换算回 FAB 锚点再持久化 */
+  isPanel: boolean;
+}
+
+const FAB_SIZE = 52;
+const VIEW_MARGIN = 8;
+const FAB_DEFAULT_INSET = 20;
+const DRAG_THRESHOLD = 5;
+const STORAGE_PREFIX = 'pantomime-agent-widget-pos';
 
 function newId() {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-/** Shadow DOM 内以 CSS 为准；仅保留定位兜底，避免宿主/内联互相打架 */
-const panelStyle: CSSProperties = {
-  pointerEvents: 'auto',
-};
+function storageKey(platformId: string) {
+  return `${STORAGE_PREFIX}:${platformId}`;
+}
 
-const fabStyle: CSSProperties = {
-  pointerEvents: 'auto',
-};
+function clampPos(
+  pos: WidgetPosition,
+  width: number,
+  height: number,
+): WidgetPosition {
+  const maxL = Math.max(VIEW_MARGIN, window.innerWidth - width - VIEW_MARGIN);
+  const maxT = Math.max(VIEW_MARGIN, window.innerHeight - height - VIEW_MARGIN);
+  return {
+    left: Math.min(maxL, Math.max(VIEW_MARGIN, pos.left)),
+    top: Math.min(maxT, Math.max(VIEW_MARGIN, pos.top)),
+  };
+}
+
+/** 与 CSS 一致的面板占位尺寸，禁止用 FAB 的 52px 去估算 */
+function estimatePanelSize() {
+  return {
+    width: Math.min(360, Math.max(160, window.innerWidth - VIEW_MARGIN * 2)),
+    height: Math.min(520, Math.max(240, window.innerHeight - VIEW_MARGIN * 2)),
+  };
+}
+
+function defaultFabPos(): WidgetPosition {
+  return {
+    left: window.innerWidth - FAB_SIZE - FAB_DEFAULT_INSET,
+    top: window.innerHeight - FAB_SIZE - FAB_DEFAULT_INSET,
+  };
+}
+
+/** FAB 水平吸附到最近左右边，垂直只做视口钳制 */
+function snapFabToEdge(pos: WidgetPosition): WidgetPosition {
+  const clamped = clampPos(pos, FAB_SIZE, FAB_SIZE);
+  const centerX = clamped.left + FAB_SIZE / 2;
+  const snapLeft = centerX < window.innerWidth / 2;
+  return {
+    left: snapLeft
+      ? VIEW_MARGIN
+      : Math.max(VIEW_MARGIN, window.innerWidth - FAB_SIZE - VIEW_MARGIN),
+    top: clamped.top,
+  };
+}
+
+/** 面板用 bottom/right 贴 FAB 同侧边距展开，高度随内容向上长，不会被错误 top 推到视口顶 */
+interface PanelEdges {
+  left: number | 'auto';
+  right: number | 'auto';
+  top: number | 'auto';
+  bottom: number | 'auto';
+}
+
+function fabToPanelEdges(fab: WidgetPosition): PanelEdges {
+  const anchorRight = fab.left + FAB_SIZE / 2 >= window.innerWidth / 2;
+  const anchorBottom = fab.top + FAB_SIZE / 2 >= window.innerHeight / 2;
+  return {
+    left: anchorRight ? 'auto' : Math.max(VIEW_MARGIN, fab.left),
+    right: anchorRight
+      ? Math.max(VIEW_MARGIN, window.innerWidth - fab.left - FAB_SIZE)
+      : 'auto',
+    top: anchorBottom ? 'auto' : Math.max(VIEW_MARGIN, fab.top),
+    bottom: anchorBottom
+      ? Math.max(VIEW_MARGIN, window.innerHeight - fab.top - FAB_SIZE)
+      : 'auto',
+  };
+}
+
+/** 面板位置 → 收起后的 FAB 落点（贴面板近侧边 + 底边），再由调用方吸附 */
+function panelToFabPos(
+  panel: WidgetPosition,
+  panelW: number,
+  panelH: number,
+): WidgetPosition {
+  const preferLeft = panel.left + panelW / 2 < window.innerWidth / 2;
+  return clampPos(
+    {
+      left: preferLeft ? panel.left : panel.left + panelW - FAB_SIZE,
+      top: panel.top + panelH - FAB_SIZE,
+    },
+    FAB_SIZE,
+    FAB_SIZE,
+  );
+}
+
+function loadPos(
+  platformId: string,
+  persist: boolean,
+): WidgetPosition | null {
+  if (!persist) return null;
+  try {
+    const raw = localStorage.getItem(storageKey(platformId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as WidgetPosition;
+    if (!Number.isFinite(parsed?.left) || !Number.isFinite(parsed?.top)) {
+      return null;
+    }
+    return snapFabToEdge(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function saveFabPos(
+  platformId: string,
+  persist: boolean,
+  pos: WidgetPosition,
+) {
+  if (!persist) return;
+  try {
+    localStorage.setItem(
+      storageKey(platformId),
+      JSON.stringify(snapFabToEdge(pos)),
+    );
+  } catch {
+    /* private mode / quota */
+  }
+}
+
+function resolveInitialPos(
+  platformId: string,
+  persistPosition: boolean,
+  position: WidgetPosition | undefined,
+): WidgetPosition | null {
+  if (persistPosition) {
+    const stored = loadPos(platformId, true);
+    if (stored) return stored;
+  }
+  if (position) return snapFabToEdge(position);
+  return null;
+}
 
 /**
  * 可嵌入宿主的操作助手 Widget。
@@ -60,7 +221,10 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     routerPush,
     locale,
     maxActTurns = 8,
-    defaultOpen = true,
+    defaultOpen = false,
+    draggable = true,
+    persistPosition = true,
+    position: initialPosition,
   } = props;
 
   const resolvedSessionId = useMemo(
@@ -69,6 +233,12 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
   );
 
   const [open, setOpen] = useState(defaultOpen);
+  const [pos, setPos] = useState<WidgetPosition | null>(() =>
+    resolveInitialPos(platformId, persistPosition, initialPosition),
+  );
+  /** 非 null 时面板用边距锚定（贴底/贴侧），避免用估算 height 算 top 导致跳顶 */
+  const [panelEdges, setPanelEdges] = useState<PanelEdges | null>(null);
+  const [dragging, setDragging] = useState(false);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [statusText, setStatusText] = useState('');
@@ -94,6 +264,234 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
   const executorRef = useRef<UiExecutor | null>(null);
   const loopAbortRef = useRef(false);
   const streamingBotIdRef = useRef<string | null>(null);
+  const rootRef = useRef<HTMLElement | null>(null);
+  const messagesRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<DragSession | null>(null);
+  /** FAB 用 left/top；面板在边距锚定未拖动前用 panelEdges */
+  const posRef = useRef<WidgetPosition | null>(pos);
+  const panelEdgesRef = useRef<PanelEdges | null>(null);
+
+  function setSurfacePos(next: WidgetPosition | null) {
+    posRef.current = next;
+    setPos(next);
+  }
+
+  function setPanelEdgePos(next: PanelEdges | null) {
+    panelEdgesRef.current = next;
+    setPanelEdges(next);
+  }
+
+  function positionStyle(): CSSProperties {
+    const base: CSSProperties = { pointerEvents: 'auto' };
+    if (open && panelEdges) {
+      return {
+        ...base,
+        left: panelEdges.left,
+        right: panelEdges.right,
+        top: panelEdges.top,
+        bottom: panelEdges.bottom,
+      };
+    }
+    if (!pos) return base;
+    return {
+      ...base,
+      left: pos.left,
+      top: pos.top,
+      right: 'auto',
+      bottom: 'auto',
+    };
+  }
+
+  function readFabPos(): WidgetPosition {
+    const el = rootRef.current;
+    if (!open && el) {
+      const rect = el.getBoundingClientRect();
+      return { left: rect.left, top: rect.top };
+    }
+    return posRef.current ?? defaultFabPos();
+  }
+
+  function readPanelRectPos(): WidgetPosition {
+    const el = rootRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      return { left: rect.left, top: rect.top };
+    }
+    return posRef.current ?? placeFallbackPanelPos();
+  }
+
+  function placeFallbackPanelPos(): WidgetPosition {
+    const { width, height } = estimatePanelSize();
+    return clampPos(
+      {
+        left: window.innerWidth - width - VIEW_MARGIN,
+        top: window.innerHeight - height - VIEW_MARGIN,
+      },
+      width,
+      height,
+    );
+  }
+
+  function openPanel() {
+    const fab = snapFabToEdge(readFabPos());
+    setSurfacePos(fab);
+    setPanelEdgePos(fabToPanelEdges(fab));
+    setOpen(true);
+  }
+
+  function closePanel() {
+    const el = rootRef.current;
+    const panel = readPanelRectPos();
+    const size = el
+      ? { width: el.offsetWidth, height: el.offsetHeight }
+      : estimatePanelSize();
+    const fab = snapFabToEdge(panelToFabPos(panel, size.width, size.height));
+    setPanelEdgePos(null);
+    setSurfacePos(fab);
+    saveFabPos(platformId, persistPosition, fab);
+    setOpen(false);
+  }
+
+  /** 面板从边距锚定切到 left/top，供拖动使用 */
+  function materializePanelXy(rect: DOMRect) {
+    const next = clampPos(
+      { left: rect.left, top: rect.top },
+      rect.width,
+      rect.height,
+    );
+    setPanelEdgePos(null);
+    setSurfacePos(next);
+    return next;
+  }
+
+  function beginDrag(
+    event: ReactPointerEvent<HTMLElement>,
+    isPanel: boolean,
+  ) {
+    if (!draggable || event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest?.('[data-aw-no-drag]')) return;
+
+    const el = rootRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (isPanel && panelEdgesRef.current) {
+      materializePanelXy(rect);
+    }
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      origLeft: rect.left,
+      origTop: rect.top,
+      width: rect.width,
+      height: rect.height,
+      moved: false,
+      isPanel,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function onDragMove(event: ReactPointerEvent<HTMLElement>) {
+    const session = dragRef.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+
+    const dx = event.clientX - session.startX;
+    const dy = event.clientY - session.startY;
+    if (!session.moved) {
+      if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+      session.moved = true;
+      setDragging(true);
+    }
+
+    setSurfacePos(
+      clampPos(
+        {
+          left: session.origLeft + dx,
+          top: session.origTop + dy,
+        },
+        session.width,
+        session.height,
+      ),
+    );
+  }
+
+  function endDrag(event: ReactPointerEvent<HTMLElement>) {
+    const session = dragRef.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    try {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    } catch {
+      /* already released */
+    }
+    setDragging(false);
+
+    if (session.moved) {
+      const raw = posRef.current;
+      if (!raw) return;
+      if (session.isPanel) {
+        const fab = snapFabToEdge(
+          panelToFabPos(raw, session.width, session.height),
+        );
+        saveFabPos(platformId, persistPosition, fab);
+      } else {
+        const snapped = snapFabToEdge(raw);
+        setSurfacePos(snapped);
+        saveFabPos(platformId, persistPosition, snapped);
+      }
+      return;
+    }
+
+    if (!session.isPanel) {
+      openPanel();
+    }
+  }
+
+  // 仅 left/top 模式：内容变高时防止底部溢出；边距锚定模式由 bottom 自然向上长
+  useLayoutEffect(() => {
+    if (!open || dragging || panelEdges) return;
+    const el = rootRef.current;
+    const current = posRef.current;
+    if (!el || !current) return;
+    const next = clampPos(current, el.offsetWidth, el.offsetHeight);
+    if (next.left !== current.left || next.top !== current.top) {
+      setSurfacePos(next);
+    }
+  }, [open, dragging, panelEdges, messages.length, pendingAct, pendingExecute, statusText]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const root = messagesRef.current;
+    if (!root) return;
+    void enhanceMermaidDiagrams(root);
+  }, [open, messages]);
+
+  useEffect(() => {
+    function onResize() {
+      if (open) {
+        const el = rootRef.current;
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        // 边距锚定在 resize 后改为 xy 钳制，避免 inset 与视口错位
+        const next = clampPos(
+          { left: rect.left, top: rect.top },
+          rect.width,
+          rect.height,
+        );
+        setPanelEdgePos(null);
+        setSurfacePos(next);
+        return;
+      }
+      const current = posRef.current;
+      if (!current) return;
+      const snapped = snapFabToEdge(current);
+      setSurfacePos(snapped);
+      saveFabPos(platformId, persistPosition, snapped);
+    }
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [open, platformId, persistPosition]);
 
   function pushMessage(role: ChatMessage['role'], text: string) {
     const id = newId();
@@ -236,7 +634,9 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           },
           {
             onStatus: (status) => {
-              if (status.message) setStatusText(status.message);
+              setStatusText(
+                statusLabelFromPhase(status.phase, status.message),
+              );
             },
             onTextDelta: (_delta, full) => {
               gotText = true;
@@ -375,32 +775,53 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
       'button',
       {
         type: 'button',
-        className: 'agent-widget__fab',
-        onClick: () => setOpen(true),
+        ref: rootRef,
+        className: `agent-widget__fab${dragging ? ' agent-widget__fab--dragging' : ''}${
+          draggable ? ' agent-widget__fab--draggable' : ''
+        }`,
+        onPointerDown: draggable
+          ? (e: ReactPointerEvent<HTMLElement>) => beginDrag(e, false)
+          : undefined,
+        onPointerMove: draggable ? onDragMove : undefined,
+        onPointerUp: draggable ? endDrag : undefined,
+        onPointerCancel: draggable ? endDrag : undefined,
+        onClick: draggable ? undefined : openPanel,
         'aria-label': '打开操作助手',
-        style: fabStyle,
+        style: positionStyle(),
       },
-      '助手',
+      '助',
     );
   }
 
   return createElement(
     'div',
     {
-      className: 'agent-widget',
+      className: `agent-widget${dragging ? ' agent-widget--dragging' : ''}`,
       role: 'dialog',
       'aria-label': '操作助手',
-      style: panelStyle,
+      ref: rootRef,
+      style: positionStyle(),
     },
     createElement(
       'div',
-      { className: 'agent-widget__header' },
+      {
+        className: `agent-widget__header${
+          draggable ? ' agent-widget__header--draggable' : ''
+        }`,
+        onPointerDown: draggable
+          ? (e: ReactPointerEvent<HTMLElement>) => beginDrag(e, true)
+          : undefined,
+        onPointerMove: draggable ? onDragMove : undefined,
+        onPointerUp: draggable ? endDrag : undefined,
+        onPointerCancel: draggable ? endDrag : undefined,
+      },
       createElement('strong', null, '操作助手'),
       createElement(
         'button',
         {
           type: 'button',
-          onClick: () => setOpen(false),
+          'data-aw-no-drag': 'true',
+          onClick: closePanel,
           'aria-label': '收起',
         },
         '×',
@@ -408,33 +829,44 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     ),
     createElement(
       'div',
-      { className: 'agent-widget__messages' },
-      messages.map((msg) =>
-        createElement(
+      { className: 'agent-widget__messages', ref: messagesRef },
+      messages.map((msg) => {
+        const isStreamingBot =
+          msg.role === 'bot' && streamingBotIdRef.current === msg.id;
+        const useMarkdown =
+          msg.role === 'bot' && Boolean(msg.text) && !isStreamingBot;
+        let body: string | ReactElement = msg.text;
+        if (msg.role === 'bot' && !msg.text && isStreamingBot) {
+          body = createElement(
+            'span',
+            { className: 'agent-widget__typing', 'aria-label': '正在输入' },
+            createElement('i'),
+            createElement('i'),
+            createElement('i'),
+          );
+        } else if (useMarkdown) {
+          body = createElement('div', {
+            className: 'agent-widget__md',
+            dangerouslySetInnerHTML: { __html: renderMarkdown(msg.text) },
+          });
+        }
+        return createElement(
           'div',
           {
             key: msg.id,
-            className: `agent-widget__msg agent-widget__msg--${msg.role}${
-              msg.role === 'bot' &&
-              !msg.text &&
-              streamingBotIdRef.current === msg.id
-                ? ' agent-widget__msg--typing'
-                : ''
-            }`,
+            className: [
+              'agent-widget__msg',
+              `agent-widget__msg--${msg.role}`,
+              isStreamingBot && !msg.text ? 'agent-widget__msg--typing' : '',
+              isStreamingBot && msg.text ? 'agent-widget__msg--streaming' : '',
+              useMarkdown ? 'agent-widget__msg--md' : '',
+            ]
+              .filter(Boolean)
+              .join(' '),
           },
-          msg.text
-            ? msg.text
-            : msg.role === 'bot'
-              ? createElement(
-                  'span',
-                  { className: 'agent-widget__typing', 'aria-label': '正在输入' },
-                  createElement('i'),
-                  createElement('i'),
-                  createElement('i'),
-                )
-              : '',
-        ),
-      ),
+          body,
+        );
+      }),
       statusText
         ? createElement(
             'div',
@@ -444,7 +876,10 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
               role: 'status',
               'aria-live': 'polite',
             },
-            createElement('span', { className: 'agent-widget__status-dot' }),
+            createElement('span', {
+              className: 'agent-widget__status-spin',
+              'aria-hidden': true,
+            }),
             statusText,
           )
         : null,

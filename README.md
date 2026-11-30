@@ -142,7 +142,9 @@ const handle = mountAgentWidget(document.getElementById('agent-root')!, {
     // 可选：业务侧能力，供 hostInvoke 调用
   },
   locale: 'zh-CN',
-  defaultOpen: true,
+  // defaultOpen: false,          // 默认收起为 FAB
+  // draggable: true,             // false 则固定不可拖
+  // persistPosition: true,       // false 则不写 localStorage
 })
 
 // 卸载

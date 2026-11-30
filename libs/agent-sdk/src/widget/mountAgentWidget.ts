@@ -1,12 +1,23 @@
 import { createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { AgentEmbedOptions } from '@pantomime/agent-protocol';
-import { AgentWidget } from './AgentWidget';
+import {
+  AgentWidget,
+  type AgentWidgetProps,
+  type WidgetPosition,
+} from './AgentWidget';
 import widgetCss from './styles.css?inline';
 
 export interface MountedAgentWidget {
   unmount: () => void;
 }
+
+export type MountAgentWidgetOptions = AgentEmbedOptions & {
+  defaultOpen?: boolean;
+  draggable?: boolean;
+  persistPosition?: boolean;
+  position?: WidgetPosition;
+};
 
 /**
  * 在任意宿主 DOM 节点挂载操作助手。
@@ -14,7 +25,7 @@ export interface MountedAgentWidget {
  */
 export function mountAgentWidget(
   el: HTMLElement,
-  options: AgentEmbedOptions & { defaultOpen?: boolean },
+  options: MountAgentWidgetOptions,
 ): MountedAgentWidget {
   Object.assign(el.style, {
     position: 'fixed',
@@ -42,7 +53,9 @@ export function mountAgentWidget(
   shadow.appendChild(mountPoint);
 
   const root: Root = createRoot(mountPoint);
-  root.render(createElement(AgentWidget, options));
+  root.render(
+    createElement(AgentWidget, options as AgentWidgetProps),
+  );
 
   return {
     unmount: () => {

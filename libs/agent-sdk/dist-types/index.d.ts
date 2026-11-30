@@ -1,13 +1,25 @@
 import type { AgentEmbedOptions } from '@pantomime/agent-protocol';
 import type { AgentAct, PageSnapshot } from '@pantomime/agent-protocol';
 
+export interface WidgetPosition {
+  left: number;
+  top: number;
+}
+
+export interface MountAgentWidgetOptions extends AgentEmbedOptions {
+  defaultOpen?: boolean;
+  draggable?: boolean;
+  persistPosition?: boolean;
+  position?: WidgetPosition;
+}
+
 export interface MountedAgentWidget {
   unmount: () => void;
 }
 
 export function mountAgentWidget(
   el: HTMLElement,
-  options: AgentEmbedOptions & { defaultOpen?: boolean },
+  options: MountAgentWidgetOptions,
 ): MountedAgentWidget;
 
 export function scanA11yTree(options?: {
