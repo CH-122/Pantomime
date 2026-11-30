@@ -1,34 +1,25 @@
-import type { ChatRequest, ChatResponse } from '@athena/agent-protocol';
+import type { ChatRequest, ChatResponse } from '@pantomime/agent-protocol';
+import { postChatSync, streamChat, type StreamChatHandlers } from './streamClient';
 
-/** 调用运行时 Chat API */
+/**
+ * 默认走 Vercel AI SDK UI Message Stream。
+ * 需要一次性 JSON 时请用 postChatSync（/v1/chat/sync）。
+ */
 export async function postChat(
   apiBaseUrl: string,
   body: ChatRequest,
+  handlers?: StreamChatHandlers,
 ): Promise<ChatResponse> {
-  const base = apiBaseUrl.replace(/\/$/, '');
-  const res = await fetch(`${base}/v1/chat`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const text = await res.text();
-  let data: unknown = null;
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = text;
-    }
-  }
-  if (!res.ok) {
-    const message =
-      typeof data === 'object' &&
-      data &&
-      'message' in data &&
-      typeof (data as { message: unknown }).message === 'string'
-        ? (data as { message: string }).message
-        : text || res.statusText;
-    throw new Error(`Chat 请求失败：${res.status} ${message}`);
-  }
-  return data as ChatResponse;
+  const result = await streamChat(apiBaseUrl, body, handlers);
+  return {
+    decision: result.decision,
+    reply: result.reply,
+  };
 }
+
+export { streamChat, postChatSync };
+export type {
+  StreamChatHandlers,
+  StreamChatResult,
+  StreamStatusPayload,
+} from './streamClient';

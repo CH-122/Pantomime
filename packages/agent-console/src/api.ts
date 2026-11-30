@@ -2,7 +2,7 @@ import type {
   FullDraft,
   PublishedManifest,
   ManifestFeature,
-} from '@athena/agent-protocol';
+} from '@pantomime/agent-protocol';
 
 /** 调用治理 API；失败时抛出中文错误信息 */
 async function request<T>(
@@ -72,12 +72,25 @@ export function createDraft(platformId: string, draft: FullDraft) {
 export function publishDraft(
   platformId: string,
   draftId: string,
-  publishedBy = 'mapping-console',
+  publishedBy = 'agent-console',
 ) {
   return request<PublishedManifest>(
     'POST',
     `/v1/platforms/${platformId}/drafts/${draftId}/publish`,
     { publishedBy },
+  );
+}
+
+/** 保存草稿并立即发布 */
+export function saveAndPublishDraft(
+  platformId: string,
+  draft: FullDraft,
+  publishedBy = 'agent-console',
+) {
+  return request<PublishedManifest>(
+    'POST',
+    `/v1/platforms/${platformId}/drafts/${draft.draftId}/save-and-publish`,
+    { ...draft, publishedBy },
   );
 }
 
@@ -88,7 +101,20 @@ export function getPublished(platformId: string) {
   );
 }
 
-/** 生成 athena「加入课程」示例草稿 */
+/** 本地调试：直接覆盖最新已发布（不升版本） */
+export function putPublished(
+  platformId: string,
+  features: ManifestFeature[],
+  publishedBy = 'local-edit',
+) {
+  return request<PublishedManifest>(
+    'PUT',
+    `/v1/platforms/${platformId}/published`,
+    { features, publishedBy },
+  );
+}
+
+/** 生成「加入课程」示例草稿 */
 export function createJoinCourseDraft(platformId: string): FullDraft {
   const feature: ManifestFeature = {
     featureId: 'course.join_by_code',
@@ -105,7 +131,7 @@ export function createJoinCourseDraft(platformId: string): FullDraft {
       {
         stepId: 's1',
         action: 'navigate',
-        route: '/workbench/school-course',
+        route: '/workbench/index/school',
         sensitivity: 'none',
       },
       {

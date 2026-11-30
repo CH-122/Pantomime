@@ -8,8 +8,8 @@ export default defineConfig({
   root: path.resolve(__dirname, 'fixtures'),
   resolve: {
     alias: {
-      '@athena/agent-sdk': path.resolve(__dirname, 'src/index.ts'),
-      '@athena/agent-protocol': path.resolve(
+      '@pantomime/agent-sdk': path.resolve(__dirname, 'src/index.ts'),
+      '@pantomime/agent-protocol': path.resolve(
         __dirname,
         '../agent-protocol/src/index.ts',
       ),

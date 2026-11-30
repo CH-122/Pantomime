@@ -1,7 +1,19 @@
 export { CursorOverlay } from './cursor/CursorOverlay';
 export { UiExecutor } from './executor/uiExecutor';
 export type { UiExecutorOptions } from './executor/uiExecutor';
+export { scanA11yTree } from './a11y/scanA11yTree';
+export type { ScanA11yOptions } from './a11y/scanA11yTree';
+export {
+  scanPageRegions,
+  mergeRegionsIntoSnapshot,
+} from './a11y/scanPageRegions';
+export type { ScanPageRegionsOptions } from './a11y/scanPageRegions';
 export { AgentWidget } from './widget/AgentWidget';
 export { mountAgentWidget } from './widget/mountAgentWidget';
 export type { MountedAgentWidget } from './widget/mountAgentWidget';
-export { postChat } from './chat/client';
+export { postChat, streamChat, postChatSync } from './chat/client';
+export type {
+  StreamChatHandlers,
+  StreamChatResult,
+  StreamStatusPayload,
+} from './chat/client';

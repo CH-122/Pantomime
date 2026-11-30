@@ -5,7 +5,7 @@ import {
   Index,
   PrimaryGeneratedColumn,
 } from 'typeorm';
-import type { ManifestFeature } from '@athena/agent-protocol';
+import type { ManifestFeature } from '@pantomime/agent-protocol';
 
 /** 已发布 Manifest 历史表；运行时只读最新版本 */
 @Entity({ name: 'published_manifests' })

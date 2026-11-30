@@ -9,6 +9,9 @@ coverage
 .idea
 .vscode
 *.tsbuildinfo
+**/tsconfig.build.tsbuildinfo
 *.env
-.env.example
 Pantomime.md
+.env.*
+
+/docs/**

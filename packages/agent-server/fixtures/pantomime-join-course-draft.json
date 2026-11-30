@@ -1,5 +1,5 @@
 {
-  "platformId": "athena",
+  "platformId": "pantomime",
   "draftId": "draft-join-course-001",
   "scanId": "manual-001",
   "createdAt": "2026-11-27T00:00:00.000Z",
@@ -19,7 +19,7 @@
         {
           "stepId": "s1",
           "action": "navigate",
-          "route": "/workbench/school-course",
+          "route": "/workbench/index/school",
           "sensitivity": "none"
         },
         {

@@ -4,6 +4,7 @@ export class CursorOverlay {
   private readonly ring: HTMLDivElement;
   private x = 24;
   private y = 24;
+  private destroyed = false;
 
   constructor(private readonly root: HTMLElement = document.body) {
     this.el = document.createElement('div');
@@ -20,8 +21,10 @@ export class CursorOverlay {
       boxShadow: '0 4px 14px rgba(15, 107, 92, 0.45)',
       zIndex: '2147483646',
       pointerEvents: 'none',
+      opacity: '0',
       transform: `translate(${this.x}px, ${this.y}px)`,
-      transition: 'transform 420ms cubic-bezier(0.22, 1, 0.36, 1)',
+      transition:
+        'transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease',
     } as CSSStyleDeclaration);
 
     this.ring = document.createElement('div');
@@ -38,8 +41,20 @@ export class CursorOverlay {
     this.root.appendChild(this.el);
   }
 
+  show() {
+    if (this.destroyed) return;
+    this.el.style.opacity = '1';
+  }
+
+  async hide() {
+    if (this.destroyed) return;
+    this.el.style.opacity = '0';
+    await wait(220);
+  }
+
   /** 移动到元素或矩形中心 */
   async moveTo(target: DOMRect | HTMLElement): Promise<void> {
+    this.show();
     const rect =
       target instanceof HTMLElement ? target.getBoundingClientRect() : target;
     this.x = rect.left + rect.width / 2 - 9;
@@ -50,6 +65,7 @@ export class CursorOverlay {
 
   /** 点击波纹动画 */
   async playClick(): Promise<void> {
+    this.show();
     this.ring.style.opacity = '1';
     this.ring.style.transform = 'scale(1.35)';
     await wait(180);
@@ -59,6 +75,8 @@ export class CursorOverlay {
   }
 
   destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
     this.el.remove();
   }
 }

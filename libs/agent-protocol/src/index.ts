@@ -17,6 +17,19 @@ export type {
 } from './graph';
 
 export type {
+  A11yRole,
+  A11yCategory,
+  A11yNode,
+  ActionReveal,
+  PageRegionAction,
+  PageRegion,
+  PageSnapshot,
+  AgentActAction,
+  AgentAct,
+  AgentLoopState,
+} from './snapshot';
+
+export type {
   RuntimeDecision,
   ChatRequest,
   ChatResponse,

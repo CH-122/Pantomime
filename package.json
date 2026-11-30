@@ -1,13 +1,14 @@
 {
   "name": "pantomime",
   "private": true,
-  "packageManager": "pnpm@12.5.1",
+  "packageManager": "pnpm@10.28.2",
   "scripts": {
-    "build": "pnpm --filter @athena/agent-protocol build && pnpm --filter @athena/agent-server build && pnpm --filter @athena/agent-mapping build && pnpm --filter @athena/agent-sdk build",
-    "dev:server": "pnpm --filter @athena/agent-server start:dev",
-    "dev:mapping": "pnpm --filter @athena/agent-mapping dev",
-    "dev:sdk-demo": "pnpm --filter @athena/agent-sdk dev:demo",
-    "start:server": "pnpm --filter @athena/agent-server start",
+    "build": "pnpm --filter @pantomime/agent-protocol build && pnpm --filter @pantomime/agent-server build && pnpm --filter @pantomime/agent-console build && pnpm --filter @pantomime/agent-sdk build",
+    "dev:server": "pnpm --filter @pantomime/agent-server start:dev",
+    "dev:console": "pnpm --filter @pantomime/agent-console dev",
+    "dev:sdk-demo": "pnpm --filter @pantomime/agent-sdk dev:demo",
+    "dev:sdk": "pnpm --filter @pantomime/agent-sdk build:watch",
+    "start:server": "pnpm --filter @pantomime/agent-server start",
     "smoke:publish": "node scripts/smoke-publish.mjs",
     "smoke:chat": "node scripts/smoke-chat.mjs"
   }

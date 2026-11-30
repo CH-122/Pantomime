@@ -65,24 +65,31 @@
         color: #6b645a;
         font-size: 13px;
       }
+      .hint {
+        color: #6b645a;
+        font-size: 13px;
+      }
     </style>
   </head>
   <body>
     <h1>模拟宿主：校本课程</h1>
-    <p>带 <code>data-agent-id</code> 锚点，供 SDK 虚拟鼠标点击 / 填写。</p>
+    <p class="hint">
+      v2：无需预标 <code>data-agent-id</code>。SDK 扫描精简 a11y tree，动态注入
+      <code>data-agent-uid</code> 后逐步操作。
+    </p>
 
     <div class="card">
-      <button type="button" class="ghost" data-agent-id="join-course-btn">
-        加入课程
-      </button>
-      <label for="code">班级码</label>
-      <input id="code" data-agent-id="join-course-code-input" placeholder="请输入班级码" />
-      <button type="button" data-agent-id="join-course-submit">提交</button>
-      <div id="route">当前路由：/workbench/school-course</div>
+      <button type="button" class="ghost" id="join-open">加入课程</button>
+      <div id="join-panel" hidden>
+        <label for="code">班级码</label>
+        <input id="code" placeholder="请输入班级码" />
+        <button type="button" id="join-submit">提交</button>
+      </div>
+      <div id="route">当前路由：/workbench/index/school</div>
       <div id="log"></div>
     </div>
 
     <div id="agent-root"></div>
-    <script type="module" src="./demo-main.tsx"></script>
+    <script type="module" src="./demo-main.ts"></script>
   </body>
 </html>

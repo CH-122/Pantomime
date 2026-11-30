@@ -7,10 +7,15 @@ import {
   Post,
   Put,
 } from '@nestjs/common';
-import type { FullDraft } from '@athena/agent-protocol';
+import type { FullDraft, ManifestFeature } from '@pantomime/agent-protocol';
 import { ManifestService } from './manifest.service';
 
 interface PublishBody {
+  publishedBy?: string;
+}
+
+interface UpsertPublishedBody {
+  features: ManifestFeature[];
   publishedBy?: string;
 }
 
@@ -77,5 +82,32 @@ export class GovernanceController {
       throw new NotFoundException(`平台 ${platformId} 尚无已发布 Manifest`);
     }
     return published;
+  }
+
+  /** 本地调试：直接覆盖最新已发布（不升版本） */
+  @Put('published')
+  async putPublished(
+    @Param('platformId') platformId: string,
+    @Body() body: UpsertPublishedBody,
+  ) {
+    return this.manifests.upsertPublished(
+      platformId,
+      body.features ?? [],
+      body.publishedBy ?? 'local-edit',
+    );
+  }
+
+  /** 保存草稿并发布（一键） */
+  @Post('drafts/:draftId/save-and-publish')
+  async saveAndPublish(
+    @Param('platformId') platformId: string,
+    @Param('draftId') draftId: string,
+    @Body() body: FullDraft & PublishBody,
+  ) {
+    const draft: FullDraft = { ...body, platformId, draftId };
+    return this.manifests.saveAndPublish(
+      draft,
+      body.publishedBy ?? 'mapping-console',
+    );
   }
 }

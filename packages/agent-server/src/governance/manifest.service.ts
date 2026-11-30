@@ -5,7 +5,11 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import type { FullDraft, PublishedManifest } from '@athena/agent-protocol';
+import type {
+  FullDraft,
+  ManifestFeature,
+  PublishedManifest,
+} from '@pantomime/agent-protocol';
 import { DraftEntity } from './entities/draft.entity';
 import { PublishedManifestEntity } from './entities/published-manifest.entity';
 
@@ -119,6 +123,59 @@ export class ManifestService {
     });
     await this.published.save(entity);
     return this.toPublished(entity);
+  }
+
+  /**
+   * 本地调试：直接覆盖最新已发布 Manifest（不升版本号）。
+   * 无已发布记录时创建 v1。
+   */
+  async upsertPublished(
+    platformId: string,
+    features: ManifestFeature[],
+    publishedBy: string,
+  ): Promise<PublishedManifest> {
+    const enabledFeatures = features.filter((f) => f.enabled);
+    if (enabledFeatures.length === 0) {
+      throw new BadRequestException('没有可保存的启用能力（enabled=true）');
+    }
+
+    const latestRows = await this.published.find({
+      where: { platformId },
+      order: { versionNumber: 'DESC' },
+      take: 1,
+    });
+    const latest = latestRows[0];
+    const now = new Date();
+
+    if (latest) {
+      latest.features = enabledFeatures;
+      latest.publishedAt = now;
+      latest.publishedBy = publishedBy;
+      await this.published.save(latest);
+      return this.toPublished(latest);
+    }
+
+    const entity = this.published.create({
+      platformId,
+      version: '1',
+      versionNumber: 1,
+      publishedAt: now,
+      publishedBy,
+      basedOnScanId: null,
+      basedOnPatchId: null,
+      features: enabledFeatures,
+    });
+    await this.published.save(entity);
+    return this.toPublished(entity);
+  }
+
+  /** 保存草稿并立即发布（本地一键） */
+  async saveAndPublish(
+    draft: FullDraft,
+    publishedBy: string,
+  ): Promise<PublishedManifest> {
+    await this.saveDraft(draft);
+    return this.publish(draft.platformId, draft.draftId, publishedBy);
   }
 
   private toDraft(row: DraftEntity): FullDraft {

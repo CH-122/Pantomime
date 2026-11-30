@@ -30,7 +30,7 @@ SELECT
         {
           "stepId": "s1",
           "action": "navigate",
-          "route": "/workbench/school-course",
+          "route": "/workbench/index/school",
           "sensitivity": "none"
         },
         {

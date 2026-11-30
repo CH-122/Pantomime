@@ -1,5 +1,5 @@
 {
-  "name": "@athena/agent-protocol",
+  "name": "@pantomime/agent-protocol",
   "version": "0.0.1",
   "private": true,
   "main": "./dist/index.js",

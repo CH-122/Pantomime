@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-/** 治理台开发服：8788，API 代理到 agent-server 8787 */
+/** Console 开发服：8788，API 代理到 agent-server 8787 */
 export default defineConfig({
   plugins: [react()],
   server: {

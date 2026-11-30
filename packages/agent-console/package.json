@@ -1,5 +1,5 @@
 {
-  "name": "@athena/agent-mapping",
+  "name": "@pantomime/agent-console",
   "version": "0.0.1",
   "private": true,
   "type": "module",
@@ -9,7 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@athena/agent-protocol": "workspace:*",
+    "@pantomime/agent-protocol": "workspace:*",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

@@ -7,7 +7,8 @@ export type StepAction =
   | 'click'
   | 'fill'
   | 'waitFor'
-  | 'hostInvoke';
+  | 'hostInvoke'
+  | 'hover';
 
 export interface ManifestStep {
   stepId: string;

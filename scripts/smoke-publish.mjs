@@ -7,10 +7,10 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const baseUrl = process.env.API_BASE_URL ?? 'http://127.0.0.1:8787';
-const platformId = 'athena';
+const platformId = 'pantomime';
 const draftPath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
-  '../packages/agent-server/fixtures/athena-join-course-draft.json',
+  '../packages/agent-server/fixtures/pantomime-join-course-draft.json',
 );
 const draft = JSON.parse(await readFile(draftPath, 'utf8'));
 

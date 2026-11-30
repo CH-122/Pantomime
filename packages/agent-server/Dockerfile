@@ -7,8 +7,8 @@ COPY package.json pnpm-workspace.yaml tsconfig.base.json ./
 COPY libs/agent-protocol ./libs/agent-protocol
 COPY packages/agent-server ./packages/agent-server
 RUN pnpm install --frozen-lockfile=false \
-  && pnpm --filter @athena/agent-protocol build \
-  && pnpm --filter @athena/agent-server build
+  && pnpm --filter @pantomime/agent-protocol build \
+  && pnpm --filter @pantomime/agent-server build
 
 FROM base AS runner
 ENV NODE_ENV=production
