@@ -5,6 +5,7 @@ import type {
   PublishedManifest,
 } from '@pantomime/agent-protocol';
 import { LlmService } from '../llm/llm.service';
+import { applyMutationModeGuard } from '../llm/mutation-mode';
 import { routeIntentByRules, type RouteResult } from './intent-router';
 import { orchestrate as orchestrateRules } from './orchestrate';
 
@@ -52,7 +53,11 @@ export class RuntimeService {
           }`,
         );
         const rulesRoute = routeIntentByRules(request.message);
-        const fallback = orchestrateRules(request, published);
+        const fallback = applyMutationModeGuard(
+          request,
+          rulesRoute.intent,
+          orchestrateRules(request, published),
+        );
         return {
           ...fallback,
           reply: withEngineTag(fallback.reply, 'rules-fallback', rulesRoute),
@@ -61,7 +66,11 @@ export class RuntimeService {
     }
 
     const rulesRoute = routeIntentByRules(request.message);
-    const rules = orchestrateRules(request, published);
+    const rules = applyMutationModeGuard(
+      request,
+      rulesRoute.intent,
+      orchestrateRules(request, published),
+    );
     if (hasSnapshot) {
       return {
         ...rules,

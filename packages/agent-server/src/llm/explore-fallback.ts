@@ -5,6 +5,10 @@ import type {
   ChatResponse,
 } from '@pantomime/agent-protocol';
 import type { RouteIntent } from '../runtime/intent-router';
+import {
+  inferMutationMode,
+  mutationScoreDelta,
+} from './mutation-mode';
 
 const MIN_EXPLORE_BEFORE_GIVE_UP = 3;
 
@@ -20,16 +24,33 @@ export function applyExploreFallback(
   if (intent !== 'operate' && intent !== 'navigate') return response;
 
   const type = response.decision.type;
-  if (type === 'act' || type === 'ask' || type === 'execute' || type === 'enrich') {
+  if (type === 'act' || type === 'execute' || type === 'enrich') {
     return response;
   }
-
-  if (type === 'done' && !looksLikeGiveUp(response.reply)) return response;
 
   const history = request.context?.loop?.history ?? [];
   const exploreCount = history.filter((h) =>
     isExploreAction(h.act.action),
   ).length;
+
+  // 过早 ask（入口找不到/身份存疑）且尚未充分探索 → 改成继续探索
+  if (type === 'ask') {
+    if (
+      !shouldOverridePrematureAsk(
+        response.reply,
+        response.decision.question,
+        exploreCount,
+      )
+    ) {
+      return response;
+    }
+  } else if (type === 'done') {
+    if (!looksLikeGiveUp(response.reply)) return response;
+  } else {
+    // answer / refuse 等：仅在像放弃且还可探索时介入
+    if (!looksLikeGiveUp(response.reply || '')) return response;
+  }
+
   if (exploreCount >= MIN_EXPLORE_BEFORE_GIVE_UP) return response;
 
   const tree = request.context?.snapshot?.tree ?? [];
@@ -39,7 +60,14 @@ export function applyExploreFallback(
     history.map((h) => h.act.uid).filter((uid): uid is string => Boolean(uid)),
   );
   const goalTokens = tokenizeGoal(request.message);
-  const candidate = pickExploreCandidate(tree, tried, goalTokens, history);
+  const mutationMode = inferMutationMode(request.message);
+  const candidate = pickExploreCandidate(
+    tree,
+    tried,
+    goalTokens,
+    history,
+    mutationMode,
+  );
   if (!candidate) return response;
 
   const action = chooseExploreAction(candidate, history);
@@ -84,6 +112,37 @@ function looksLikeGiveUp(reply: string): boolean {
 }
 
 /**
+ * 探索不足时的 ask：若是「入口找不到 / 请确认是不是您的」→ 应继续探索；
+ * 若是缺参数、改/删哪一条等必须用户回答的 → 保留 ask。
+ */
+function shouldOverridePrematureAsk(
+  reply: string | undefined,
+  question: string | undefined,
+  exploreCount: number,
+): boolean {
+  if (exploreCount >= MIN_EXPLORE_BEFORE_GIVE_UP) return false;
+  const text = `${reply || ''} ${question || ''}`;
+
+  const needsUserParam =
+    /请提供|还缺|缺少参数|填什么|改成什么|具体内容|具体数值/.test(text) ||
+    /再新增|改为修改|还是.*修改|新增.*还是|用编辑代替/.test(text) ||
+    (/改哪|删哪|哪一条|哪一项|哪一个/.test(text) &&
+      !/入口|按钮|页面|找不到/.test(text));
+  if (needsUserParam) return false;
+
+  if (
+    /未显示|找不到|无法确认|是否为您|是不是您|当前首页|当前页面|没有.*入口|无法进入|请指.*入口|请确认/.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+
+  // 前两步就 ask 且不像缺参 → 偏向继续探索
+  return exploreCount < 2;
+}
+
+/**
  * 可见可点 → 直接 click；仅 hiddenUntilHover / 纯正文才 hover。
  */
 function chooseExploreAction(
@@ -122,6 +181,7 @@ function pickExploreCandidate(
   tried: Set<string>,
   goalTokens: string[],
   history: Array<{ act: AgentAct; ok: boolean }>,
+  mutationMode: ReturnType<typeof inferMutationMode>,
 ): A11yNode | null {
   const relatedContentUids = new Set(
     tree
@@ -135,7 +195,14 @@ function pickExploreCandidate(
     .filter((n) => !n.states?.includes('disabled'))
     .map((n) => ({
       node: n,
-      score: scoreNode(n, goalTokens, relatedContentUids, history, tree),
+      score: scoreNode(
+        n,
+        goalTokens,
+        relatedContentUids,
+        history,
+        tree,
+        mutationMode,
+      ),
     }))
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score);
@@ -156,6 +223,7 @@ function scoreNode(
   relatedContentUids: Set<string>,
   history: Array<{ act: AgentAct; ok: boolean }>,
   tree: A11yNode[],
+  mutationMode: ReturnType<typeof inferMutationMode>,
 ): number {
   let score = 0;
   const name = (n.name || '').trim();
@@ -168,6 +236,7 @@ function scoreNode(
   );
 
   if (tokensHit(name, goalTokens)) score += 10;
+  if (isAction) score += mutationScoreDelta(mutationMode, name);
 
   // 可见短操作：字面不必等于目标词，但是通用入口
   if (isAction && !n.hiddenUntilHover && isShortLabel(name)) {

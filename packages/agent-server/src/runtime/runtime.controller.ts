@@ -66,14 +66,20 @@ export class RuntimeController {
     if (!body.platformId || typeof body.platformId !== 'string') {
       throw new BadRequestException('platformId required');
     }
-    if (!body.goal || typeof body.goal !== 'string') {
-      throw new BadRequestException('goal required');
-    }
     if (body.status !== 'running' && body.status !== 'idle') {
       throw new BadRequestException('status must be running|idle');
     }
+    // running 必须有目标；idle（终止/新对话）允许空 goal
+    if (body.status === 'running') {
+      if (!body.goal || typeof body.goal !== 'string' || !body.goal.trim()) {
+        throw new BadRequestException('goal required');
+      }
+    } else if (body.goal != null && typeof body.goal !== 'string') {
+      throw new BadRequestException('goal must be string');
+    }
     return this.checkpoints.put(sessionId, {
       ...body,
+      goal: typeof body.goal === 'string' ? body.goal : '',
       sessionId,
     });
   }

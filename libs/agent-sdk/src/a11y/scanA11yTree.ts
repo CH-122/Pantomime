@@ -4,6 +4,10 @@ import type {
   A11yRole,
   PageSnapshot,
 } from '@pantomime/agent-protocol';
+import {
+  resolveIconActionName,
+  withSectionContext,
+} from './iconActionName';
 
 const UID_ATTR = 'data-agent-uid';
 const STABLE_ATTR = 'data-agent-id';
@@ -138,13 +142,18 @@ export function scanA11yTree(options: ScanA11yOptions = {}): PageSnapshot {
     excludeSelectors,
   );
 
-  // 优先：结构 → 刚揭开的操作 → 可见短操作 → 仍隐藏的条件操作 → 正文 → interactive
+  // 表单输入提前收录，避免大页正文占满 maxNodes 后丢 textarea
+  const formFieldEls = actionEls.filter(isFormFieldElement);
+  const otherActionEls = actionEls.filter((el) => !isFormFieldElement(el));
+
+  // 优先：结构 → 表单输入 → 揭开/短操作 → 条件操作 → 正文 → 其它可点
   const ordered: Array<{
     el: HTMLElement;
     prefer?: A11yCategory;
     hiddenUntilHover?: boolean;
   }> = [
     ...structureEls.map((el) => ({ el, prefer: 'structure' as const })),
+    ...formFieldEls.map((el) => ({ el, prefer: 'action' as const })),
     ...revealedEls.map((el) => ({ el, prefer: 'action' as const })),
     ...textActionEls.map((el) => ({ el, prefer: 'action' as const })),
     ...hoverActionEls.map((el) => ({
@@ -154,7 +163,7 @@ export function scanA11yTree(options: ScanA11yOptions = {}): PageSnapshot {
     })),
     ...semanticContentEls.map((el) => ({ el, prefer: 'content' as const })),
     ...spaTextEls.map((el) => ({ el, prefer: 'content' as const })),
-    ...actionEls.map((el) => ({ el, prefer: 'action' as const })),
+    ...otherActionEls.map((el) => ({ el, prefer: 'action' as const })),
   ];
 
   const tree: A11yNode[] = [];
@@ -201,9 +210,19 @@ export function scanA11yTree(options: ScanA11yOptions = {}): PageSnapshot {
     }
 
     const nameSource = category === 'action' ? el : target;
-    const name = resolveName(nameSource, category === 'action' ? 'content' : category).trim()
+    let name = resolveName(nameSource, category === 'action' ? 'content' : category).trim()
       || resolveName(target, category).trim();
     const interactive = category === 'action';
+
+    // 纯图标按钮：无可见文案时用图标形态推断，并附区块标题
+    if (interactive && !name) {
+      name =
+        resolveIconActionName(nameSource) ||
+        resolveIconActionName(target) ||
+        '';
+    } else if (interactive && name && name.length <= 6) {
+      name = withSectionContext(target, name);
+    }
 
     if (!interactive && !name) continue;
     if (interactive && !name && !hasValue(target)) continue;
@@ -698,7 +717,7 @@ function isPreferableTextLeaf(el: HTMLElement): boolean {
   return true;
 }
 
-/** 给操作按钮补上父级卡片上下文，避免只剩「已结束」 */
+/** 给操作按钮补上父级卡片上下文，避免只剩「已结束」；短名优先用区块标题格式 */
 function enrichActionName(
   el: HTMLElement,
   name: string,
@@ -706,6 +725,9 @@ function enrichActionName(
 ): string {
   const base = clip(name);
   if (category !== 'action') return base;
+  if (base.length <= 6 || /（.+）$/.test(base)) {
+    return withSectionContext(el, base);
+  }
   if (base.length >= 8) return base;
 
   const ctx = nearbyCardContext(el);
@@ -751,7 +773,44 @@ function filterVisible(
   els: HTMLElement[],
   excludeSelectors: string[],
 ): HTMLElement[] {
-  return els.filter((el) => !isExcluded(el, excludeSelectors) && isVisible(el));
+  return els.filter(
+    (el) =>
+      !isExcluded(el, excludeSelectors) &&
+      isVisible(el) &&
+      !isComposerGhostControl(el),
+  );
+}
+
+/** 聊天/表单测高用的隐藏只读 textarea 等，不进快照 */
+function isComposerGhostControl(el: HTMLElement): boolean {
+  if (
+    !(el instanceof HTMLTextAreaElement) &&
+    !(el instanceof HTMLInputElement)
+  ) {
+    return false;
+  }
+  if (el.tabIndex < 0 && (el.readOnly || el.hasAttribute('readonly'))) {
+    return true;
+  }
+  const style = window.getComputedStyle(el);
+  if (style.pointerEvents === 'none' && style.position === 'absolute') {
+    return true;
+  }
+  return false;
+}
+
+function isFormFieldElement(el: HTMLElement): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'textarea' || tag === 'select') return true;
+  if (tag === 'input') {
+    const type = (el.getAttribute('type') || 'text').toLowerCase();
+    return !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'hidden'].includes(
+      type,
+    );
+  }
+  if (el.isContentEditable) return true;
+  const role = (el.getAttribute('role') || '').toLowerCase();
+  return role === 'textbox' || role === 'searchbox' || role === 'combobox';
 }
 
 function isExcluded(el: HTMLElement, selectors: string[]): boolean {
@@ -1008,7 +1067,8 @@ function readStates(el: HTMLElement): NonNullable<A11yNode['states']> {
   if (
     el.hasAttribute('readonly') ||
     el.getAttribute('aria-readonly') === 'true' ||
-    (el instanceof HTMLInputElement && el.readOnly)
+    (el instanceof HTMLInputElement && el.readOnly) ||
+    (el instanceof HTMLTextAreaElement && el.readOnly)
   ) {
     states.push('readonly');
   }

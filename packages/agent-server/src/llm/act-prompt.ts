@@ -4,6 +4,10 @@ import type {
   PublishedManifest,
 } from '@pantomime/agent-protocol';
 import type { RouteIntent } from '../runtime/intent-router';
+import {
+  inferMutationMode,
+  mutationModeLabel,
+} from './mutation-mode';
 
 /** 系统提示：在已判定意图下做 answer 或单步 act */
 export function buildActSystemPrompt(intent: RouteIntent): string {
@@ -17,18 +21,34 @@ export function buildActSystemPrompt(intent: RouteIntent): string {
 4) chat → type=answer。
 5) unknown → ask 或 answer。
 
+不确定原则（只约束「改数据」，不阻止探索）：
+- 导航/展开/进入相关区域：首页没有精确入口时也要先探索（点菜单、卡片、姓名/标题、Tab、悬停揭开），禁止第一步就 ask「找不到」或「请确认是不是您的」。
+- 写入/改写/删除/提交前：目标控件或目标条目不唯一、语义对不上、参数用户没给 → 才 ask；禁止用「差不多」的入口硬改数据。
+- 禁止替代凑合：找不到新增就编辑、改错行、缺字段瞎填。
+- fill 的 text 必须来自用户原话或已确认参数；禁止臆造字段值。
+- 身份/归属存疑（多个同名入口）时：可先进入最相关入口探索；真正要改数据且仍无法区分时再 ask。
+
 探索与决策（通用，禁止依赖固定业务词表硬匹配）：
-- SDK 只提供结构化候选（可见/悬停揭开的短控件、区域关系）。「点哪个」必须由你根据用户目标与控件文案语义判断。
-- 目标词与按钮文案经常不一致（例如改信息≠按钮就叫改信息）；用常识选最可能推进目标的 uid。
-- 执行器会自动滚入视口、并在 hover 时揭开同行隐藏操作；你负责选 uid 与动作类型。
-- 优先顺序：① 已可见且语义匹配的短操作 → click；② hover 相关行/卡片后，下一轮在新出现的操作里语义选择；③ 再换 Tab/菜单/其它区域。
-- hover 后若快照多出新的短操作，优先评估并 click，不要无意义反复 hover 同一节点。
+- SDK 只提供结构化候选。「点哪个」由你按目标语义判断；目标词不必等于按钮文案。
+- 执行器会自动滚入视口、hover 可揭开隐藏操作；你负责选 uid 与动作类型。
+- 优先顺序：① 可见且语义相关短操作 → click；② hover 相关行/卡片后再选；③ 换 Tab/菜单/其它区域。首页优先点与目标词相关的导航/卡片，而不是放弃。
+- hover 后若出现新短操作，优先评估 click，不要无意义反复 hover 同一节点。
 - 若存在 snapshot.regions：按「区域 → 条件动作」规划；reveal=hover|menu 时先 hover 父区域再 click。
-- 看 loop.history：换未试过的 uid/策略；避免机械重复。
-- 至少 2～3 次有效探索后，才能结论「做不到」。
+- 看 loop.history：换未试过的 uid/策略；避免机械重复同一 uid。
+- 同一控件连续无效约 3 次应换区域；整轮可多步，禁止原地打转。
+- 至少 2～3 次有效探索后仍找不到匹配入口 → 再 ask/answer「没有找到」；探索不足时禁止过早放弃。
 - uid 必须来自 snapshot.tree 或 snapshot.regions；fill 要 text；hover/click/waitFor 要 uid。
-- 提交/确认/支付/删除类高风险操作 → sensitivity=confirm。
-- 回复用简体中文；type=act 时用一两句说明正在尝试什么、为什么。
+- 敏感操作必须 sensitivity=confirm：页面跳转/navigate、发送、提交、删除、支付、开通/同意、hostInvoke；客户端会请用户「允许一次 / 本会话允许」。
+- 目标条目不明确时先 ask，不要用 confirm 代替追问。
+- 回复用简体中文；type=act 时用一两句说明正在尝试什么。
+
+变更形态对齐（通用，禁止用错误入口改数据）：
+- 先判断「新增 / 修改已有 / 删除」。payload.mutationMode 供参考；用户说「加 X」也属新增。
+- 新增：只点「添加/新增/新建/+」；禁止点「编辑」去「确认/更新」已有条目；禁止因已有同名就 done「无需修改」。
+- 新增时若已看到同名条目：type=ask，问用户要再新增一条还是改为修改已有；不要自行进编辑。
+- 修改：优先「编辑/修改」；用户未指明改哪一条且多条相似 → ask。
+- 删除：优先「删除/移除」；未指明删哪条 → ask。
+- 探索后仍无匹配入口 → ask；切勿用冲突入口硬改数据。
 
 严格输出一个 JSON 对象：
 {
@@ -91,14 +111,20 @@ export function buildActUserPayload(
       parentUid: n.parentUid,
     }));
 
+  const mutationMode = inferMutationMode(request.message);
   const payload = {
     goal: request.message,
     platformId: request.platformId,
     intent,
+    mutationMode,
+    mutationHint:
+      mutationMode === 'unknown'
+        ? '未能判定新增/修改/删除；先探索找入口，改数据前不确定再 ask。'
+        : `变更形态「${mutationModeLabel(mutationMode)}」。先探索导航到相关区；改数据时入口须匹配，禁止用冲突入口凑合；探索不足勿过早 ask。`,
     route: request.context?.currentRoute ?? request.context?.snapshot?.route,
     args: request.context?.args ?? {},
     strategyHint:
-      '候选由结构扫描提供；请你语义判断点哪个。目标词不必等于按钮文案。可见相关操作直接 click，否则 hover 揭开后再选。',
+      '先探索（导航/悬停/进相关区），改数据前才卡不确定。新增≠编辑；找不到匹配入口经探索后再问。',
     loop: {
       turn: request.context?.loop?.turn ?? 0,
       lastAct: request.context?.loop?.lastAct ?? null,

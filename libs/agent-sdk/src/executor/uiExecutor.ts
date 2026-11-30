@@ -67,7 +67,7 @@ export class UiExecutor {
       this.cursor = new CursorOverlay();
       this.cursorAlive = true;
     }
-    this.cursor.show();
+    // 不在此处 show：避免尚未 moveTo 时出现在默认停靠点（观感像「飞到角落」）
   }
 
   async endCursor() {
@@ -160,9 +160,9 @@ export class UiExecutor {
       case 'navigate': {
         const before = capturePageMarker();
         await this.navigate(act.route ?? '/');
-        // 跳转后只软清理，避免 Escape 打断路由
-        this.dismissPageChrome({ hard: false });
+        // 先等路由落地，再 hard 收起，避免 Escape 抢在跳转前
         await settleAfterAct(before);
+        this.dismissPageChrome({ hard: true });
         return;
       }
       case 'hover': {
@@ -197,9 +197,10 @@ export class UiExecutor {
         await this.cursor.playClick();
         const before = capturePageMarker();
         target.click();
-        // 菜单项点击后禁止立刻 Escape/空白点击，否则会取消跳转
+        // 先软清强制样式，等跳转/DOM 稳定后再 Escape，避免打断导航又留着下拉
         this.dismissPageChrome({ hard: false });
         await settleAfterAct(before);
+        this.dismissPageChrome({ hard: true });
         return;
       }
       case 'fill': {
@@ -209,6 +210,7 @@ export class UiExecutor {
         await this.cursor.moveTo(el);
         await this.cursor.playClick();
         this.fillElement(el, value);
+        // 填写后不要 hard dismiss（Escape/点空白会失焦、清掉受控输入）
         this.dismissPageChrome({ hard: false });
         return;
       }
@@ -259,22 +261,25 @@ export class UiExecutor {
   }
 
   /**
-   * 收起强制揭开态。
-   * - soft（默认）：leave + 清 CSS，不打断刚触发的菜单跳转
-   * - hard：额外 Escape + 角落 click，仅在整轮结束时用
+   * 收起强制揭开态与宿主下拉。
+   * - soft：leave + 清 CSS
+   * - hard：祖先链 leave + 常见打开态清理 + Escape + 点页面中部空白（顶栏 hover 菜单常无视角落 click）
    */
   dismissPageChrome(options: { hard?: boolean } = {}) {
     const hard = options.hard === true;
-    if (this.lastHoverScope?.isConnected) {
-      dispatchSyntheticLeave(this.lastHoverScope);
+    const leaveRoots: HTMLElement[] = [];
+    if (this.lastHoverScope?.isConnected) leaveRoots.push(this.lastHoverScope);
+    for (const el of this.hoverClassTargets) {
+      if (el.isConnected) leaveRoots.push(el);
     }
-    for (const el of [...this.hoverClassTargets]) {
-      if (el.isConnected) dispatchSyntheticLeave(el);
+    for (const el of leaveRoots) {
+      dispatchLeaveChain(el);
     }
     this.clearForcedHover();
     this.lastHoverScope = null;
     if (!hard) return;
     try {
+      closeHostNavMenus();
       const keyOpts: KeyboardEventInit = {
         key: 'Escape',
         code: 'Escape',
@@ -285,18 +290,11 @@ export class UiExecutor {
       };
       document.dispatchEvent(new KeyboardEvent('keydown', keyOpts));
       document.dispatchEvent(new KeyboardEvent('keyup', keyOpts));
-      const opts: MouseEventInit = {
-        bubbles: true,
-        cancelable: true,
-        view: window,
-        clientX: 2,
-        clientY: 2,
-        button: 0,
-      };
-      const target = document.documentElement;
-      target.dispatchEvent(new MouseEvent('mousedown', opts));
-      target.dispatchEvent(new MouseEvent('mouseup', opts));
-      target.dispatchEvent(new MouseEvent('click', opts));
+      // 点视口中下部空白，避开顶栏；比 (2,2) 更能关掉 hover 下拉
+      const point = pickOutsideClickPoint();
+      dispatchClickAt(point.x, point.y);
+      // 再 leave 一次顶栏，清掉仍挂着的 :hover / mouseenter 菜单
+      closeHostNavMenus();
     } catch {
       /* ignore */
     }
@@ -405,32 +403,114 @@ export class UiExecutor {
   }
 
   private fillElement(el: HTMLElement, value: string) {
-    const control =
-      el instanceof HTMLInputElement ||
-      el instanceof HTMLTextAreaElement ||
-      el instanceof HTMLSelectElement
-        ? el
-        : el.querySelector<
-            HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
-          >('input, textarea, select');
+    const control = resolveFillableControl(el);
 
     if (control) {
       control.focus();
-      control.value = value;
+      if (control instanceof HTMLSelectElement) {
+        control.value = value;
+      } else {
+        setNativeInputValue(control, value);
+      }
+      control.dispatchEvent(
+        new InputEvent('input', {
+          bubbles: true,
+          cancelable: true,
+          data: value,
+          inputType: 'insertText',
+        }),
+      );
       control.dispatchEvent(new Event('input', { bubbles: true }));
       control.dispatchEvent(new Event('change', { bubbles: true }));
-      control.dispatchEvent(
-        new InputEvent('input', { bubbles: true, data: value }),
-      );
       return;
     }
     if (el.isContentEditable) {
       el.focus();
       el.textContent = value;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(
+        new InputEvent('input', {
+          bubbles: true,
+          cancelable: true,
+          data: value,
+          inputType: 'insertText',
+        }),
+      );
       return;
     }
     throw new Error('目标不是可填写控件');
+  }
+}
+
+/** 优先可编辑、可见的 input/textarea；跳过测高用只读幽灵框 */
+function resolveFillableControl(
+  el: HTMLElement,
+): HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null {
+  if (
+    (el instanceof HTMLInputElement ||
+      el instanceof HTMLTextAreaElement ||
+      el instanceof HTMLSelectElement) &&
+    !isNonEditableGhostControl(el)
+  ) {
+    return el;
+  }
+
+  const scopes: HTMLElement[] = [el];
+  if (el.parentElement) scopes.push(el.parentElement);
+  if (el.parentElement?.parentElement) {
+    scopes.push(el.parentElement.parentElement);
+  }
+
+  for (const scope of scopes) {
+    const candidates = Array.from(
+      scope.querySelectorAll<
+        HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+      >('input:not([type="hidden"]), textarea, select'),
+    );
+    const editable = candidates.filter((c) => !isNonEditableGhostControl(c));
+    const visible = editable.find((c) => {
+      const style = window.getComputedStyle(c);
+      return (
+        style.visibility !== 'hidden' &&
+        style.display !== 'none' &&
+        style.pointerEvents !== 'none'
+      );
+    });
+    if (visible) return visible;
+    if (editable[0]) return editable[0];
+  }
+  return null;
+}
+
+function isNonEditableGhostControl(
+  el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+): boolean {
+  if (el instanceof HTMLSelectElement) return el.disabled;
+  if (el.disabled) return true;
+  if (el.readOnly || el.hasAttribute('readonly')) {
+    // 测高/镜像：只读 + 不可聚焦/不可点
+    if (el.tabIndex < 0) return true;
+    const style = window.getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.pointerEvents === 'none') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** React 受控组件：走原生 value setter，避免赋值后被框架回滚 */
+function setNativeInputValue(
+  el: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+) {
+  const proto =
+    el instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+  const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+  if (desc?.set) {
+    desc.set.call(el, value);
+  } else {
+    el.value = value;
   }
 }
 
@@ -510,6 +590,7 @@ function dispatchSyntheticLeave(el: HTMLElement) {
     clientX,
     clientY,
     buttons: 0,
+    relatedTarget: document.body,
   };
   el.dispatchEvent(
     new PointerEvent('pointerout', { ...opts, pointerId: 1, pointerType: 'mouse' }),
@@ -519,6 +600,141 @@ function dispatchSyntheticLeave(el: HTMLElement) {
   );
   el.dispatchEvent(new MouseEvent('mouseout', opts));
   el.dispatchEvent(new MouseEvent('mouseleave', opts));
+}
+
+/** 从节点一路 leave 到 header/nav，覆盖「优加就业」这类顶栏 hover 菜单 */
+function dispatchLeaveChain(el: HTMLElement) {
+  let cur: HTMLElement | null = el;
+  for (let i = 0; i < 12 && cur; i += 1) {
+    if (cur === document.body || cur === document.documentElement) break;
+    dispatchSyntheticLeave(cur);
+    stripOpenMenuClasses(cur);
+    if (/^(HEADER|NAV)$/i.test(cur.tagName)) break;
+    if (
+      /header|navbar|nav-bar|el-menu|ant-menu|top-nav|topbar/i.test(
+        cur.className?.toString?.() || '',
+      )
+    ) {
+      break;
+    }
+    cur = cur.parentElement;
+  }
+}
+
+function stripOpenMenuClasses(el: HTMLElement) {
+  el.classList.remove(
+    'is-opened',
+    'is-open',
+    'open',
+    'opened',
+    'active',
+    'is-active',
+    'hover',
+    'is-hover',
+    'is-hovered',
+    'hovering',
+    'el-hover',
+    'ant-menu-submenu-open',
+    'ant-dropdown-open',
+  );
+  if (el.getAttribute('aria-expanded') === 'true') {
+    el.setAttribute('aria-expanded', 'false');
+  }
+}
+
+/** 清理顶栏里常见「打开中」的子菜单触发器 */
+function closeHostNavMenus() {
+  const roots = document.querySelectorAll<HTMLElement>(
+    'header, nav, .el-menu--horizontal, .ant-menu-horizontal, [class*="navbar"], [class*="header-nav"], [class*="top-nav"], [class*="topbar"]',
+  );
+  const scopes =
+    roots.length > 0
+      ? Array.from(roots)
+      : [document.body];
+  for (const root of scopes) {
+    dispatchSyntheticLeave(root);
+    const nodes = root.querySelectorAll<HTMLElement>(
+      '.is-opened, .is-open, .open, .el-sub-menu.is-opened, .el-submenu.is-opened, .ant-menu-submenu-open, [aria-expanded="true"]',
+    );
+    for (const node of Array.from(nodes)) {
+      dispatchLeaveChain(node);
+      stripOpenMenuClasses(node);
+    }
+  }
+  // teleport 到 body 的浮层：leave + 通知内部关闭（不强制 display:none，以免弄坏宿主状态）
+  for (const pop of Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '.el-popper, .el-dropdown__popper, .ant-dropdown',
+    ),
+  )) {
+    if (!isEffectivelyVisible(pop)) continue;
+    dispatchSyntheticLeave(pop);
+    pop.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  }
+}
+
+function pickOutsideClickPoint(): { x: number; y: number } {
+  const main =
+    document.querySelector('main') ||
+    document.querySelector('#app') ||
+    document.querySelector('#root') ||
+    document.body;
+  const rect = (main as HTMLElement).getBoundingClientRect();
+  const x = Math.round(
+    Math.min(
+      window.innerWidth - 48,
+      Math.max(48, rect.left + Math.max(rect.width / 2, 80)),
+    ),
+  );
+  // 避开顶栏高度，点在内容区中部
+  const y = Math.round(
+    Math.min(
+      window.innerHeight - 48,
+      Math.max(140, rect.top + Math.min(220, Math.max(rect.height * 0.35, 160))),
+    ),
+  );
+  return { x, y };
+}
+
+function dispatchClickAt(clientX: number, clientY: number) {
+  let target = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+  // 若点到助手 / 光标 / 仍开着的下拉，下移再取点
+  for (let i = 0; i < 4; i += 1) {
+    if (
+      !target ||
+      target.closest?.('[data-agent-cursor], [data-agent-shadow-root], .agent-widget, .el-popper, .ant-dropdown')
+    ) {
+      clientY = Math.min(window.innerHeight - 40, clientY + 80);
+      target = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+      continue;
+    }
+    break;
+  }
+  const el = target || document.body;
+  const opts: MouseEventInit = {
+    bubbles: true,
+    cancelable: true,
+    view: window,
+    clientX,
+    clientY,
+    button: 0,
+    buttons: 1,
+  };
+  // 先把“真实”悬停移走
+  document.body.dispatchEvent(
+    new MouseEvent('mousemove', { ...opts, buttons: 0 }),
+  );
+  el.dispatchEvent(new MouseEvent('mousemove', { ...opts, buttons: 0 }));
+  el.dispatchEvent(new MouseEvent('mousedown', opts));
+  el.dispatchEvent(new MouseEvent('mouseup', { ...opts, buttons: 0 }));
+  el.dispatchEvent(new MouseEvent('click', { ...opts, buttons: 0 }));
 }
 
 interface PageMarker {

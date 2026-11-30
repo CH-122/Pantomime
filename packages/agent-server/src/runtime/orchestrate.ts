@@ -8,10 +8,12 @@ import type {
   PublishedManifest,
   RuntimeDecision,
 } from '@pantomime/agent-protocol';
+import {
+  budgetExceededResponse,
+  exploreStreakExceededResponse,
+} from './act-budget';
 import { routeIntentByRules } from './intent-router';
 import { describePageFromSnapshot } from './page-describe';
-
-const MAX_TURNS = 8;
 
 /**
  * 规则编排（无 LLM 或 LLM 失败时的兜底）：
@@ -57,12 +59,10 @@ function orchestrateA11y(
     }
   }
 
-  if (turn >= MAX_TURNS) {
-    return {
-      decision: { type: 'done', summary: '已达最大操作步数' },
-      reply: '这轮操作步数较多，我先停一下。你可以再描述一下目标，我继续。',
-    };
-  }
+  const overBudget = budgetExceededResponse(turn);
+  if (overBudget) return overBudget;
+  const overExplore = exploreStreakExceededResponse(request.context?.loop);
+  if (overExplore) return overExplore;
 
   const enabled = published?.features.filter((f) => f.enabled) ?? [];
   const intent = detectIntent(request.message, enabled);

@@ -5,6 +5,10 @@ import type {
   PageRegionAction,
   PageSnapshot,
 } from '@pantomime/agent-protocol';
+import {
+  inferIconActionLabel,
+  withSectionContext,
+} from './iconActionName';
 
 const UID_ATTR = 'data-agent-uid';
 const MAX_REGIONS = 24;
@@ -12,7 +16,7 @@ const MAX_ACTIONS_PER_REGION = 8;
 
 /** 结构类名线索（非业务中文词表） */
 const ACTION_CLASS_HINT =
-  /(action|operate|toolbar|ops|btn|hover|mask|icon|tool|more|edit|del|download|export|share)/i;
+  /(action|operate|toolbar|ops|btn|hover|mask|icon|tool|more|edit|del|download|export|share|add|plus|create)/i;
 
 export interface ScanPageRegionsOptions {
   root?: ParentNode;
@@ -211,9 +215,11 @@ function resolveActionMeta(el: HTMLElement): string | null {
 
   // 结构收录：可点 / 短文案 / 工具条 class；文案原样交给 agent，不做词表过滤
   const interactive = looksInteractive(el);
-  const shortText = text.length >= 1 && text.length <= 16;
+  const shortText = text.length >= 1 && text.length <= 16 && !/^[+\-＋]+$/.test(text);
   const classy = ACTION_CLASS_HINT.test(cls);
-  if (!interactive && !shortText && !classy && !label) {
+  const iconLabel = inferIconActionLabel(el);
+
+  if (!interactive && !shortText && !classy && !label && !iconLabel) {
     // 图标挂在可点父级上
     if (el.tagName === 'SVG' || el.tagName === 'I' || el.tagName === 'IMG') {
       const parent = el.parentElement;
@@ -224,9 +230,14 @@ function resolveActionMeta(el: HTMLElement): string | null {
     return null;
   }
 
-  if (label) return clip(label, 24);
-  if (shortText) return clip(text, 24);
-  if (interactive || classy) return clip(text || label || '操作', 24);
+  const target = resolveActionTarget(el);
+  if (label) return withSectionContext(target, clip(label, 24));
+  if (iconLabel) return withSectionContext(target, iconLabel);
+  if (shortText) return withSectionContext(target, clip(text, 24));
+  if (interactive || classy) {
+    const base = clip(text || label || iconLabel || '操作', 24);
+    return withSectionContext(target, base);
+  }
   return null;
 }
 

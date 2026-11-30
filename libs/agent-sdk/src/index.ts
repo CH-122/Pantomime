@@ -1,4 +1,5 @@
 export { CursorOverlay } from './cursor/CursorOverlay';
+export { AgentFocusFrame } from './cursor/AgentFocusFrame';
 export { UiExecutor } from './executor/uiExecutor';
 export type { UiExecutorOptions } from './executor/uiExecutor';
 export { scanA11yTree } from './a11y/scanA11yTree';

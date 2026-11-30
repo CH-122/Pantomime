@@ -8,6 +8,10 @@ import type {
   Sensitivity,
 } from '@pantomime/agent-protocol';
 import {
+  budgetExceededResponse,
+  exploreStreakExceededResponse,
+} from '../runtime/act-budget';
+import {
   parseRouteIntent,
   type RouteIntent,
   type RouteResult,
@@ -19,6 +23,10 @@ import {
   maybeUpgradeGiveUpToEnrich,
 } from './enrich-needed';
 import { applyExploreFallback } from './explore-fallback';
+import {
+  applyMutationModeGuard,
+  inferMutationMode,
+} from './mutation-mode';
 import {
   buildIntentSystemPrompt,
   buildIntentUserPayload,
@@ -37,8 +45,6 @@ interface LlmDecisionJson {
   reason?: string;
   markdown?: string;
 }
-
-const MAX_TURNS = 8;
 
 export interface LlmDecideResult {
   response: ChatResponse;
@@ -110,14 +116,13 @@ export class LlmService {
     intent: RouteIntent,
   ): Promise<LlmDecideResult> {
     const turn = request.context?.loop?.turn ?? 0;
-    if (turn >= MAX_TURNS) {
-      return {
-        intent,
-        response: {
-          decision: { type: 'done', summary: '已达最大操作步数' },
-          reply: '这轮操作步数较多，我先停一下。你可以再描述一下目标，我继续。',
-        },
-      };
+    const overBudget = budgetExceededResponse(turn);
+    if (overBudget) {
+      return { intent, response: overBudget };
+    }
+    const overExplore = exploreStreakExceededResponse(request.context?.loop);
+    if (overExplore) {
+      return { intent, response: overExplore };
     }
 
     if (!request.context?.snapshot) {
@@ -162,13 +167,23 @@ export class LlmService {
       this.logger.log('放弃改升级：改为 enrich 深扫');
       return { intent: finalIntent, response: enriched };
     }
-    const response = applyExploreFallback(request, finalIntent, normalized);
-    if (response !== normalized) {
+    const guarded = applyMutationModeGuard(
+      request,
+      finalIntent,
+      normalized,
+    );
+    if (guarded !== normalized) {
+      this.logger.log(
+        `变更形态守卫：mutationMode=${inferMutationMode(request.message)} 纠正冲突入口`,
+      );
+    }
+    const response = applyExploreFallback(request, finalIntent, guarded);
+    if (response !== guarded) {
       this.logger.log('探索兜底：将过早结论改为主动 hover/click 尝试');
     }
     return {
       intent: finalIntent,
-      response,
+      response: ensureActConfirmFlags(response, request),
     };
   }
 }
@@ -247,6 +262,7 @@ function normalizeDecision(
 
   if (type === 'act') {
     const act = normalizeAct(raw.act, request);
+    act.sensitivity = elevateActSensitivity(act, request);
     const confirmRequired = act.sensitivity === 'confirm';
     if (act.sensitivity === 'forbid') {
       return {
@@ -261,7 +277,7 @@ function normalizeDecision(
         args: mergedArgs,
         confirmRequired,
         confirmMessage: confirmRequired
-          ? `即将${act.description ?? act.action}，是否继续？`
+          ? buildConfirmMessage(act, request)
           : undefined,
       },
       reply: reply || act.description || `下一步：${act.action}`,
@@ -359,4 +375,94 @@ function normalizeAct(
 function normalizeSensitivity(value: unknown): Sensitivity {
   if (value === 'confirm' || value === 'forbid' || value === 'none') return value;
   return 'none';
+}
+
+/** 服务端兜底抬升：跳转/发送/删除/支付等，不依赖模型自觉标 confirm */
+function elevateActSensitivity(
+  act: AgentAct,
+  request: ChatRequest,
+): Sensitivity {
+  if (act.sensitivity === 'forbid') return 'forbid';
+  if (act.action === 'navigate' || act.action === 'hostInvoke') {
+    return 'confirm';
+  }
+
+  const name = resolveControlName(request, act.uid);
+  const blob = [
+    act.description || '',
+    name,
+    act.hostAction || '',
+    act.route || '',
+  ].join(' ');
+
+  if (
+    /发送|提交|删除|移除|支付|付款|退款|充值|下单|开通|同意|确认下单|submit|send|delete|remove|pay|purchase|checkout/i.test(
+      blob,
+    )
+  ) {
+    return 'confirm';
+  }
+  if (
+    act.action === 'click' &&
+    /跳转|打开|进入|前往|新(窗口|标签|页面)/i.test(blob)
+  ) {
+    return 'confirm';
+  }
+  return act.sensitivity ?? 'none';
+}
+
+function resolveControlName(
+  request: ChatRequest,
+  uid?: string,
+): string {
+  if (!uid) return '';
+  const tree = request.context?.snapshot?.tree ?? [];
+  const node = tree.find((n) => n.uid === uid);
+  if (node?.name) return node.name;
+  for (const region of request.context?.snapshot?.regions ?? []) {
+    for (const a of region.actions ?? []) {
+      if (a.uid === uid) return a.name;
+    }
+  }
+  return '';
+}
+
+function buildConfirmMessage(act: AgentAct, request: ChatRequest): string {
+  const name = resolveControlName(request, act.uid);
+  const detail =
+    act.description?.trim() ||
+    name ||
+    act.route ||
+    act.hostAction ||
+    act.action;
+  return `即将执行敏感操作：${detail}。请确认是否继续。`;
+}
+
+/** 探索兜底等路径也可能产出 act：统一补 confirm 标记 */
+function ensureActConfirmFlags(
+  response: ChatResponse,
+  request: ChatRequest,
+): ChatResponse {
+  if (response.decision.type !== 'act') return response;
+  const act = response.decision.act;
+  const sensitivity = elevateActSensitivity(act, request);
+  if (sensitivity === 'forbid') {
+    return {
+      decision: { type: 'refuse', reason: '该步骤禁止自动执行' },
+      reply: response.reply || '这一步不允许自动执行。',
+    };
+  }
+  if (sensitivity !== 'confirm') return response;
+  act.sensitivity = 'confirm';
+  return {
+    ...response,
+    decision: {
+      ...response.decision,
+      act,
+      confirmRequired: true,
+      confirmMessage:
+        response.decision.confirmMessage ||
+        buildConfirmMessage(act, request),
+    },
+  };
 }

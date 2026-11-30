@@ -91,11 +91,19 @@ export interface AgentEmbedOptions {
   >;
   routerPush?: (route: string) => void | Promise<void>;
   locale?: string;
-  /** 单次任务最大 act 轮数，默认 8 */
+  /**
+   * 单次任务最大 act 轮数（整轮流程），默认 32。
+   * 同一控件/区域的连续探索另有服务端上限（默认 4），二者分开。
+   */
   maxActTurns?: number;
   /**
    * 是否在挂载时从 localStorage / 服务端恢复未完成闭环。
    * 默认 true。设为 false 可关闭自动 resume。
    */
   resumeHandoff?: boolean;
+  /**
+   * 鼠标模拟操作（click/hover/fill 等）时，是否显示全视口彩色渐变描边。
+   * 普通问答/规划不显示。默认 true。
+   */
+  focusFrame?: boolean;
 }

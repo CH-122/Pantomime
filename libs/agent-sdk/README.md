@@ -15,6 +15,7 @@ const handle = mountAgentWidget(document.getElementById('agent')!, {
   apiBaseUrl: 'http://127.0.0.1:8787',
   // sessionId: '...',         // 跨页/跨域续跑；也可 URL ?pantomime_session=
   // resumeHandoff: true,      // 挂载时自动恢复未完成闭环
+  // focusFrame: true,         // 鼠标模拟操作时全视口彩色描边（问答不显示）
   // defaultOpen: false,       // 默认收起
   // draggable: true,          // false 固定 FAB
   // persistPosition: true,    // 记住拖动位置
