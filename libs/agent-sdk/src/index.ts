@@ -18,6 +18,15 @@ export type {
   MountedAgentWidget,
   MountAgentWidgetOptions,
 } from './widget/mountAgentWidget';
+export {
+  appendHandoffParam,
+  resolveSessionId,
+  loadLocalCheckpoint,
+  saveLocalCheckpoint,
+  clearLocalCheckpoint,
+  loadResumeCheckpoint,
+  saveCheckpointDual,
+} from './widget/sessionCheckpoint';
 export { postChat, streamChat, postChatSync } from './chat/client';
 export type {
   StreamChatHandlers,

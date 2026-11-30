@@ -61,6 +61,26 @@ export interface ChatResponse {
   reply: string;
 }
 
+/**
+ * 跨页 / 跨标签 / 跨域衔接用的闭环存档。
+ * URL 查询参数名：`pantomime_session`（值为 sessionId）。
+ */
+export interface LoopCheckpoint {
+  v: 1;
+  platformId: string;
+  sessionId: string;
+  goal: string;
+  messages: Array<{ id: string; role: string; text: string }>;
+  args: Record<string, unknown>;
+  loop: AgentLoopState;
+  status: 'running' | 'idle';
+  expectedRoute?: string;
+  updatedAt: number;
+}
+
+/** 跨页衔接 URL 查询参数名 */
+export const HANDOFF_SESSION_QUERY = 'pantomime_session';
+
 export interface AgentEmbedOptions {
   platformId: string;
   apiBaseUrl: string;
@@ -73,4 +93,9 @@ export interface AgentEmbedOptions {
   locale?: string;
   /** 单次任务最大 act 轮数，默认 8 */
   maxActTurns?: number;
+  /**
+   * 是否在挂载时从 localStorage / 服务端恢复未完成闭环。
+   * 默认 true。设为 false 可关闭自动 resume。
+   */
+  resumeHandoff?: boolean;
 }

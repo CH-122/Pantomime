@@ -13,11 +13,16 @@ import { mountAgentWidget } from '@pantomime/agent-sdk'
 const handle = mountAgentWidget(document.getElementById('agent')!, {
   platformId: 'pantomime',
   apiBaseUrl: 'http://127.0.0.1:8787',
+  // sessionId: '...',         // 跨页/跨域续跑；也可 URL ?pantomime_session=
+  // resumeHandoff: true,      // 挂载时自动恢复未完成闭环
   // defaultOpen: false,       // 默认收起
   // draggable: true,          // false 固定 FAB
   // persistPosition: true,    // 记住拖动位置
 })
 ```
+
+跨页衔接详见 `docs/superpowers/specs/2026-11-30-session-handoff-design.md`；跨域跳转可用 `appendHandoffParam(url, sessionId)`。
+
 
 本地联调前先构建产物：
 

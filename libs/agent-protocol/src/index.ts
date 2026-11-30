@@ -33,5 +33,8 @@ export type {
   RuntimeDecision,
   ChatRequest,
   ChatResponse,
+  LoopCheckpoint,
   AgentEmbedOptions,
 } from './runtime';
+
+export { HANDOFF_SESSION_QUERY } from './runtime';

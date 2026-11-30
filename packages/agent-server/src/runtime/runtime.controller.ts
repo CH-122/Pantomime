@@ -1,8 +1,24 @@
-import { Body, Controller, Get, Post, Res } from '@nestjs/common';
-import type { ChatRequest, ChatResponse } from '@pantomime/agent-protocol';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  NotFoundException,
+  Param,
+  Post,
+  Put,
+  Query,
+  Res,
+} from '@nestjs/common';
+import type {
+  ChatRequest,
+  ChatResponse,
+  LoopCheckpoint,
+} from '@pantomime/agent-protocol';
 import type { Response } from 'express';
 import { ManifestService } from '../governance/manifest.service';
 import { RuntimeService } from './runtime.service';
+import { SessionCheckpointService } from './session-checkpoint.service';
 import { StreamChatService } from './stream-chat.service';
 
 /** 运行时 Chat：默认 Vercel AI SDK UI Message Stream；/sync 保留 JSON */
@@ -12,6 +28,7 @@ export class RuntimeController {
     private readonly manifests: ManifestService,
     private readonly runtime: RuntimeService,
     private readonly streamChat: StreamChatService,
+    private readonly checkpoints: SessionCheckpointService,
   ) {}
 
   @Get('runtime/status')
@@ -35,5 +52,44 @@ export class RuntimeController {
   async chatSync(@Body() body: ChatRequest): Promise<ChatResponse> {
     const published = await this.manifests.getPublished(body.platformId);
     return this.runtime.chat(body, published);
+  }
+
+  /** 跨页/跨域闭环存档 */
+  @Put('sessions/:sessionId/checkpoint')
+  putCheckpoint(
+    @Param('sessionId') sessionId: string,
+    @Body() body: LoopCheckpoint,
+  ): LoopCheckpoint {
+    if (!body || body.v !== 1) {
+      throw new BadRequestException('invalid checkpoint');
+    }
+    if (!body.platformId || typeof body.platformId !== 'string') {
+      throw new BadRequestException('platformId required');
+    }
+    if (!body.goal || typeof body.goal !== 'string') {
+      throw new BadRequestException('goal required');
+    }
+    if (body.status !== 'running' && body.status !== 'idle') {
+      throw new BadRequestException('status must be running|idle');
+    }
+    return this.checkpoints.put(sessionId, {
+      ...body,
+      sessionId,
+    });
+  }
+
+  @Get('sessions/:sessionId/checkpoint')
+  getCheckpoint(
+    @Param('sessionId') sessionId: string,
+    @Query('platformId') platformId?: string,
+  ): LoopCheckpoint {
+    if (!platformId) {
+      throw new BadRequestException('platformId query required');
+    }
+    const cp = this.checkpoints.get(sessionId, platformId);
+    if (!cp) {
+      throw new NotFoundException('checkpoint not found');
+    }
+    return cp;
   }
 }

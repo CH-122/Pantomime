@@ -27,6 +27,8 @@ export class UiExecutor {
   /** 本次揭开并打标的节点，供扫描收录（不依赖文案硬匹配） */
   private revealedEls: HTMLElement[] = [];
   private hoverStyleEl: HTMLStyleElement | null = null;
+  /** 最近一次强制 hover 的作用域，清场时补 leave */
+  private lastHoverScope: HTMLElement | null = null;
 
   constructor(private readonly options: UiExecutorOptions = {}) {
     this.cursor = new CursorOverlay();
@@ -69,7 +71,7 @@ export class UiExecutor {
   }
 
   async endCursor() {
-    this.clearForcedHover();
+    this.dismissPageChrome({ hard: true });
     if (!this.cursorAlive) return;
     await this.cursor.hide();
     this.cursor.destroy();
@@ -77,7 +79,7 @@ export class UiExecutor {
   }
 
   destroy() {
-    this.clearForcedHover();
+    this.dismissPageChrome({ hard: true });
     if (!this.cursorAlive) return;
     this.cursor.destroy();
     this.cursorAlive = false;
@@ -155,9 +157,14 @@ export class UiExecutor {
     args: Record<string, unknown>,
   ): Promise<void> {
     switch (act.action) {
-      case 'navigate':
+      case 'navigate': {
+        const before = capturePageMarker();
         await this.navigate(act.route ?? '/');
+        // 跳转后只软清理，避免 Escape 打断路由
+        this.dismissPageChrome({ hard: false });
+        await settleAfterAct(before);
         return;
+      }
       case 'hover': {
         const el = await this.requireUid(act.uid);
         await ensureInViewport(el);
@@ -188,7 +195,11 @@ export class UiExecutor {
         forceVisible(target, this.hoverStylePatches);
         await this.cursor.moveTo(target);
         await this.cursor.playClick();
+        const before = capturePageMarker();
         target.click();
+        // 菜单项点击后禁止立刻 Escape/空白点击，否则会取消跳转
+        this.dismissPageChrome({ hard: false });
+        await settleAfterAct(before);
         return;
       }
       case 'fill': {
@@ -198,6 +209,7 @@ export class UiExecutor {
         await this.cursor.moveTo(el);
         await this.cursor.playClick();
         this.fillElement(el, value);
+        this.dismissPageChrome({ hard: false });
         return;
       }
       case 'waitFor': {
@@ -227,9 +239,11 @@ export class UiExecutor {
    * 3) 强制揭开卡片内隐藏操作（绕过纯 CSS :hover）
    */
   private async simulateHover(el: HTMLElement): Promise<void> {
-    this.clearForcedHover();
+    // 换目标前软收起上一轮强制揭开（不用 Escape，避免关掉刚要操作的菜单）
+    this.dismissPageChrome({ hard: false });
     await ensureInViewport(el);
     const scope = resolveHoverScope(el);
+    this.lastHoverScope = scope;
     await this.cursor.moveTo(scope);
     dispatchSyntheticHover(scope);
     dispatchSyntheticHover(el);
@@ -242,6 +256,50 @@ export class UiExecutor {
       this.revealedEls,
     );
     await wait(480);
+  }
+
+  /**
+   * 收起强制揭开态。
+   * - soft（默认）：leave + 清 CSS，不打断刚触发的菜单跳转
+   * - hard：额外 Escape + 角落 click，仅在整轮结束时用
+   */
+  dismissPageChrome(options: { hard?: boolean } = {}) {
+    const hard = options.hard === true;
+    if (this.lastHoverScope?.isConnected) {
+      dispatchSyntheticLeave(this.lastHoverScope);
+    }
+    for (const el of [...this.hoverClassTargets]) {
+      if (el.isConnected) dispatchSyntheticLeave(el);
+    }
+    this.clearForcedHover();
+    this.lastHoverScope = null;
+    if (!hard) return;
+    try {
+      const keyOpts: KeyboardEventInit = {
+        key: 'Escape',
+        code: 'Escape',
+        keyCode: 27,
+        which: 27,
+        bubbles: true,
+        cancelable: true,
+      };
+      document.dispatchEvent(new KeyboardEvent('keydown', keyOpts));
+      document.dispatchEvent(new KeyboardEvent('keyup', keyOpts));
+      const opts: MouseEventInit = {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        clientX: 2,
+        clientY: 2,
+        button: 0,
+      };
+      const target = document.documentElement;
+      target.dispatchEvent(new MouseEvent('mousedown', opts));
+      target.dispatchEvent(new MouseEvent('mouseup', opts));
+      target.dispatchEvent(new MouseEvent('click', opts));
+    } catch {
+      /* ignore */
+    }
   }
 
   /** 通用兜底：只针对已打标节点，不绑定业务 class 名 */
@@ -439,6 +497,81 @@ function dispatchSyntheticHover(el: HTMLElement) {
   el.dispatchEvent(new MouseEvent('mouseenter', opts));
   el.dispatchEvent(new MouseEvent('mouseover', opts));
   el.dispatchEvent(new MouseEvent('mousemove', opts));
+}
+
+function dispatchSyntheticLeave(el: HTMLElement) {
+  const rect = el.getBoundingClientRect();
+  const clientX = rect.left + Math.max(rect.width / 2, 1);
+  const clientY = rect.top + Math.max(rect.height / 2, 1);
+  const opts: MouseEventInit = {
+    bubbles: true,
+    cancelable: true,
+    view: window,
+    clientX,
+    clientY,
+    buttons: 0,
+  };
+  el.dispatchEvent(
+    new PointerEvent('pointerout', { ...opts, pointerId: 1, pointerType: 'mouse' }),
+  );
+  el.dispatchEvent(
+    new PointerEvent('pointerleave', { ...opts, pointerId: 1, pointerType: 'mouse' }),
+  );
+  el.dispatchEvent(new MouseEvent('mouseout', opts));
+  el.dispatchEvent(new MouseEvent('mouseleave', opts));
+}
+
+interface PageMarker {
+  href: string;
+  fingerprint: string;
+}
+
+function capturePageMarker(): PageMarker {
+  return { href: location.href, fingerprint: domFingerprint() };
+}
+
+function domFingerprint(): string {
+  const main =
+    document.querySelector('main') ||
+    document.querySelector('#app') ||
+    document.querySelector('#root') ||
+    document.body;
+  const textLen = (main?.textContent || '').replace(/\s+/g, ' ').trim().length;
+  return [
+    location.pathname + location.search,
+    document.title,
+    String(main?.childElementCount ?? 0),
+    String(textLen),
+  ].join('|');
+}
+
+/**
+ * click/navigate 后等待页面变化稳定。
+ * 有变化：短等后返回；约 900ms 无变化：视为页内操作；上限 3.5s（慢 SPA）。
+ */
+async function settleAfterAct(before: PageMarker): Promise<void> {
+  const start = Date.now();
+  const maxMs = 3500;
+  const noChangeReturnMs = 900;
+  while (Date.now() - start < maxMs) {
+    const href = location.href;
+    const fp = domFingerprint();
+    if (href !== before.href || fp !== before.fingerprint) {
+      await wait(200);
+      const stableHref = location.href;
+      const stableFp = domFingerprint();
+      const mid = Date.now();
+      while (Date.now() - mid < 600) {
+        await wait(80);
+        if (location.href === stableHref && domFingerprint() === stableFp) {
+          return;
+        }
+      }
+      return;
+    }
+    if (Date.now() - start >= noChangeReturnMs) return;
+    await wait(80);
+  }
 }
 
 /**
