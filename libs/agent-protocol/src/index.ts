@@ -31,6 +31,7 @@ export type {
 
 export type {
   RuntimeDecision,
+  ConversationTurn,
   ChatRequest,
   ChatResponse,
   LoopCheckpoint,

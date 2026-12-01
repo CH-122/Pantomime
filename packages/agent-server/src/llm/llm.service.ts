@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type {
   AgentAct,
   ChatRequest,
@@ -7,6 +7,12 @@ import type {
   RuntimeDecision,
   Sensitivity,
 } from '@pantomime/agent-protocol';
+import {
+  CONV_SUMMARY_TTL_SECONDS,
+  convSummaryKey,
+  KV_STORE,
+  type KvStore,
+} from '../kv/kv.types';
 import {
   budgetExceededResponse,
   exploreStreakExceededResponse,
@@ -17,6 +23,10 @@ import {
   type RouteResult,
 } from '../runtime/intent-router';
 import { buildActSystemPrompt, buildActUserPayload } from './act-prompt';
+import {
+  compactConversation,
+  type CompactConversation,
+} from './conversation-memory';
 import {
   buildEnrichResponse,
   evaluateEnrichNeed,
@@ -56,10 +66,44 @@ export interface LlmDecideResult {
 export class LlmService {
   private readonly logger = new Logger(LlmService.name);
 
-  constructor(private readonly openai: OpenAiClient) {}
+  constructor(
+    private readonly openai: OpenAiClient,
+    @Inject(KV_STORE) private readonly kv: KvStore,
+  ) {}
 
   isEnabled(): boolean {
     return this.openai.isConfigured();
+  }
+
+  /** 压缩请求里的对话短记忆（近轮原文 + 更早摘要；摘要可走 KV 缓存） */
+  async prepareConversation(
+    request: ChatRequest,
+  ): Promise<CompactConversation> {
+    const summaryKey = convSummaryKey(request.platformId, request.sessionId);
+    let cachedSummary: string | null = null;
+    try {
+      cachedSummary = await this.kv.get(summaryKey);
+    } catch (err) {
+      this.logger.warn(
+        `读取对话摘要缓存失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    return compactConversation(request.context?.conversation, {
+      cachedSummary,
+      summarize: this.openai.isConfigured()
+        ? (olderText) => this.summarizeOlderTurns(olderText)
+        : undefined,
+      onSummary: async (summary) => {
+        try {
+          await this.kv.set(summaryKey, summary, CONV_SUMMARY_TTL_SECONDS);
+        } catch (err) {
+          this.logger.warn(
+            `写入对话摘要缓存失败：${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      },
+    });
   }
 
   /**
@@ -78,10 +122,14 @@ export class LlmService {
       };
     }
 
+    const conversation = await this.prepareConversation(request);
     const result = await this.openai.chat(
       [
         { role: 'system', content: buildIntentSystemPrompt() },
-        { role: 'user', content: buildIntentUserPayload(request) },
+        {
+          role: 'user',
+          content: buildIntentUserPayload(request, conversation),
+        },
       ],
       { temperature: 0, json: true },
     );
@@ -139,12 +187,18 @@ export class LlmService {
       };
     }
 
+    const conversation = await this.prepareConversation(request);
     const result = await this.openai.chat(
       [
         { role: 'system', content: buildActSystemPrompt(intent) },
         {
           role: 'user',
-          content: buildActUserPayload(request, published, intent),
+          content: buildActUserPayload(
+            request,
+            published,
+            intent,
+            conversation,
+          ),
         },
       ],
       { temperature: 0.2, json: true },
@@ -185,6 +239,21 @@ export class LlmService {
       intent: finalIntent,
       response: ensureActConfirmFlags(response, request),
     };
+  }
+
+  private async summarizeOlderTurns(olderText: string): Promise<string> {
+    const result = await this.openai.chat(
+      [
+        {
+          role: 'system',
+          content:
+            '把更早的网页助手对话压成不超过 8 行的中文摘要，保留目标、关键参数、未决问题与结论。不要 JSON，不要客套。',
+        },
+        { role: 'user', content: olderText },
+      ],
+      { temperature: 0, json: false },
+    );
+    return result.content.trim();
   }
 }
 

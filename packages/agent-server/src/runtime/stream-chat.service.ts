@@ -8,7 +8,9 @@ import {
 } from 'ai';
 import type { Response } from 'express';
 import { AiSdkProvider } from '../llm/ai-sdk.provider';
+import { conversationBlock } from '../llm/conversation-memory';
 import { LlmService } from '../llm/llm.service';
+import { projectSnapshotForPrompt } from '../llm/snapshot-for-prompt';
 import { ManifestService } from '../governance/manifest.service';
 import {
   routeIntentByRules,
@@ -73,26 +75,24 @@ export class StreamChatService {
               routed.intent === 'chat'
             ) {
               writeStatus('generate', '正在生成回答…');
-              const snap = body.context!.snapshot!;
+              const conversation = await this.llm.prepareConversation(body);
+              const snapshot = projectSnapshotForPrompt(
+                body.context?.snapshot,
+                routed.intent,
+              );
               const system =
                 routed.intent === 'describe_page'
-                  ? '你是页面助手。根据用户问题与页面 a11y 快照（含 textOutline、tree）用中文回答当前页内容。要覆盖标题、正文要点、可输入与可点击，不要只列按钮。不要输出 JSON。'
-                  : '你是页面操作助手。用简短中文说明你能描述当前页并代为操作。不要输出 JSON。';
+                  ? '你是页面助手。根据用户问题、对话上下文与页面 a11y 快照（含 textOutline、tree）用中文回答当前页内容。要覆盖标题、正文要点、可输入与可点击，不要只列按钮。不要输出 JSON。'
+                  : '你是页面操作助手。结合对话上下文，用简短中文说明你能描述当前页并代为操作。不要输出 JSON。';
 
               const result = streamText({
                 model: this.aiSdk.languageModel(),
                 system,
-                prompt: JSON.stringify(
-                  {
-                    question: body.message,
-                    route: snap.route,
-                    title: snap.title,
-                    textOutline: snap.textOutline,
-                    tree: snap.tree.slice(0, 120),
-                  },
-                  null,
-                  2,
-                ),
+                prompt: JSON.stringify({
+                  question: body.message,
+                  conversation: conversationBlock(conversation),
+                  snapshot,
+                }),
                 temperature: 0.3,
               });
 

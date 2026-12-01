@@ -41,7 +41,8 @@ Pantomime/
 ## 环境与命令
 
 - Node.js 20+、pnpm（见根 `packageManager`）
-- 配置：`cp .env.example .env`，按需改 `DATABASE_URL` / `OPENAI_*`
+- 配置：`cp .env.example .env`，按需改 `DATABASE_URL` / `REDIS_URL` / `OPENAI_*`
+- **`REDIS_URL` 必填**（跨页 checkpoint / 对话摘要缓存）；未配置或连不上则 server 启动失败
 
 | 命令 | 用途 |
 |------|------|
@@ -53,7 +54,7 @@ Pantomime/
 | `pnpm dev:sdk-demo` | SDK 演示页约 `:8790` |
 | `pnpm smoke:publish` | 健康检查 → 草稿 → 发布 |
 | `pnpm smoke:chat` | `/v1/chat/sync` 冒烟（先跑 publish） |
-| `docker compose up -d --build` | postgres + server |
+| `docker compose up -d --build` | postgres + redis + server |
 
 单包：`pnpm --filter @pantomime/<pkg> build` / `typecheck`。
 
@@ -77,6 +78,9 @@ Pantomime/
 
 5. **数据库**  
    Schema 以 `db/init/*.sql` 为准。`TYPEORM_SYNC` 默认 `false`；仅本地缺表调试可临时打开，不要当常规方案。
+
+6. **Redis**  
+   Checkpoint 与对话摘要缓存只走 Redis（`packages/agent-server/src/kv/`）。无进程内 Map 回退。
 
 6. **MVP 不做**  
    RAG、知识图谱、为 Server 再引入 Fastify/Hono、治理台/Widget 用 Vue（宿主可为 Vue，只挂 React 根）。

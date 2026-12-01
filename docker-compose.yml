@@ -4,6 +4,19 @@
 #   uploads/   — 上传/扫描产物（预留）
 
 services:
+  # Redis：跨页 checkpoint / 对话摘要缓存（多副本共享）
+  redis:
+    image: redis:7-alpine
+    ports:
+      - '${REDIS_PORT:-6379}:6379'
+    volumes:
+      - ${PANTOMIME_DATA_DIR:-/var/pantomime}/redis:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   # PostgreSQL：存草稿 / 已发布 Manifest
   postgres:
     image: postgres:16-alpine
@@ -42,6 +55,8 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
       OPENAI_TIMEOUT_MS: ${OPENAI_TIMEOUT_MS:-30000}
+      # 容器内固定走 compose 服务名 redis
+      REDIS_URL: redis://redis:6379
     ports:
       - '${PORT:-8787}:8787'
     volumes:
@@ -49,6 +64,8 @@ services:
       - ${PANTOMIME_DATA_DIR:-/var/pantomime}/uploads:/var/pantomime/uploads
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   # 可选：浏览器看库（docker compose --profile tools up）

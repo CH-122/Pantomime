@@ -5,14 +5,20 @@ import type {
 } from '@pantomime/agent-protocol';
 import type { RouteIntent } from '../runtime/intent-router';
 import {
+  conversationBlock,
+  type CompactConversation,
+} from './conversation-memory';
+import {
   inferMutationMode,
   mutationModeLabel,
 } from './mutation-mode';
+import { projectSnapshotForPrompt } from './snapshot-for-prompt';
 
 /** 系统提示：在已判定意图下做 answer 或单步 act */
 export function buildActSystemPrompt(intent: RouteIntent): string {
   return `你是嵌入第三方系统的网页操作智能体。用户意图已被分类为：${intent}。
-请结合当前页 a11y 快照决策，但快照不完整、不可作为唯一依据。
+请结合当前页 a11y 快照与对话上下文决策，但快照不完整、不可作为唯一依据。
+若有 conversation.summary / conversation.recent，用它们理解指代、省略参数与「继续/就这个」类追问。
 
 意图对照：
 1) describe_page → type=answer；综合 tree + textOutline；禁止 click/fill/hover。
@@ -25,7 +31,7 @@ export function buildActSystemPrompt(intent: RouteIntent): string {
 - 导航/展开/进入相关区域：首页没有精确入口时也要先探索（点菜单、卡片、姓名/标题、Tab、悬停揭开），禁止第一步就 ask「找不到」或「请确认是不是您的」。
 - 写入/改写/删除/提交前：目标控件或目标条目不唯一、语义对不上、参数用户没给 → 才 ask；禁止用「差不多」的入口硬改数据。
 - 禁止替代凑合：找不到新增就编辑、改错行、缺字段瞎填。
-- fill 的 text 必须来自用户原话或已确认参数；禁止臆造字段值。
+- fill 的 text 必须来自用户原话、对话上下文或已确认参数；禁止臆造字段值。
 - 身份/归属存疑（多个同名入口）时：可先进入最相关入口探索；真正要改数据且仍无法区分时再 ask。
 
 探索与决策（通用，禁止依赖固定业务词表硬匹配）：
@@ -78,40 +84,18 @@ export function buildActUserPayload(
   request: ChatRequest,
   published: PublishedManifest | null,
   intent: RouteIntent,
+  compact?: CompactConversation,
 ): string {
   const enabled =
     published?.features.filter((f) => f.enabled).map(summarizeFeature) ?? [];
 
-  const tree = request.context?.snapshot?.tree ?? [];
-  const clickableHints = tree
-    .filter(
-      (n) =>
-        n.clickable ||
-        n.hiddenUntilHover ||
-        n.category === 'action' ||
-        n.role === 'button' ||
-        n.role === 'link' ||
-        n.role === 'tab' ||
-        n.role === 'menuitem',
-    )
-    .sort((a, b) => {
-      // 可见短操作排前面，方便模型优先考虑
-      const as = hintRank(a);
-      const bs = hintRank(b);
-      return as - bs;
-    })
-    .slice(0, 50)
-    .map((n) => ({
-      uid: n.uid,
-      name: n.name,
-      role: n.role,
-      category: n.category,
-      clickable: n.clickable ?? n.category === 'action',
-      hiddenUntilHover: n.hiddenUntilHover,
-      parentUid: n.parentUid,
-    }));
-
   const mutationMode = inferMutationMode(request.message);
+  const conversation = conversationBlock(compact ?? { recent: [] });
+  const snapshot = projectSnapshotForPrompt(
+    request.context?.snapshot,
+    intent,
+  );
+
   const payload = {
     goal: request.message,
     platformId: request.platformId,
@@ -125,6 +109,7 @@ export function buildActUserPayload(
     args: request.context?.args ?? {},
     strategyHint:
       '先探索（导航/悬停/进相关区），改数据前才卡不确定。新增≠编辑；找不到匹配入口经探索后再问。',
+    conversation,
     loop: {
       turn: request.context?.loop?.turn ?? 0,
       lastAct: request.context?.loop?.lastAct ?? null,
@@ -132,37 +117,13 @@ export function buildActUserPayload(
       lastError: request.context?.loop?.lastError ?? null,
       history: (request.context?.loop?.history ?? []).slice(-8),
     },
-    snapshot: request.context?.snapshot
-      ? {
-          route: request.context.snapshot.route,
-          title: request.context.snapshot.title,
-          fingerprint: request.context.snapshot.fingerprint,
-          focusUid: request.context.snapshot.focusUid,
-          truncated: request.context.snapshot.truncated,
-          textOutline: request.context.snapshot.textOutline,
-          regions: request.context.snapshot.regions,
-          clickableHints,
-          tree: tree.map((n) => ({
-            uid: n.uid,
-            role: n.role,
-            name: n.name,
-            value: n.value,
-            states: n.states,
-            stableId: n.stableId,
-            category: n.category,
-            level: n.level,
-            clickable: n.clickable,
-            hiddenUntilHover: n.hiddenUntilHover,
-            parentUid: n.parentUid,
-          })),
-        }
-      : null,
+    snapshot,
     knownFeatures: enabled,
     hostActionsHint:
       '若宿主注册了业务动作且参数齐全可用 hostInvoke；否则用页面控件探索执行。',
   };
 
-  return JSON.stringify(payload, null, 2);
+  return JSON.stringify(payload);
 }
 
 function summarizeFeature(feature: ManifestFeature) {
@@ -175,22 +136,4 @@ function summarizeFeature(feature: ManifestFeature) {
       .filter((s) => s.action === 'hostInvoke' && s.hostAction)
       .map((s) => s.hostAction),
   };
-}
-
-/** 越小越靠前：可见短操作 > 其它可点 > 悬停才出现 */
-function hintRank(n: {
-  name?: string;
-  hiddenUntilHover?: boolean;
-  category?: string;
-  clickable?: boolean;
-}): number {
-  const label = (n.name || '').split('｜')[0]?.trim() || '';
-  const shortVisible =
-    !n.hiddenUntilHover &&
-    label.length > 0 &&
-    label.length <= 8 &&
-    (n.clickable || n.category === 'action');
-  if (shortVisible) return 0;
-  if (n.hiddenUntilHover) return 2;
-  return 1;
 }

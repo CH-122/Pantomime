@@ -77,8 +77,9 @@ docker compose up -d --build
 
 ### 方式 B：本地服务 + 远程/本机数据库
 
-1. 配置 `.env` 中 `DATABASE_URL`、`PORT` 等  
-2. 启动：
+1. 配置 `.env` 中 `DATABASE_URL`、`REDIS_URL`（必填）、`PORT` 等  
+2. 先确保 Redis 可达（本机或 `docker compose up -d redis`）  
+3. 启动：
 
 ```bash
 pnpm build
@@ -109,6 +110,7 @@ pnpm smoke:chat      # 同步 Chat 冒烟
 | 变量 | 说明 |
 |------|------|
 | `DATABASE_URL` | PostgreSQL 连接串 |
+| `REDIS_URL` | Redis 连接串（必填；checkpoint / 对话摘要缓存） |
 | `PORT` | agent-server 端口，默认 `8787` |
 | `API_BASE_URL` / `VITE_API_BASE_URL` | 前端调用的 API 根地址 |
 | `OPENAI_API_KEY` | 配置后启用 LLM 决策 |

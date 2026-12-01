@@ -13,7 +13,9 @@ import type {
   AgentAct,
   AgentEmbedOptions,
   AgentLoopState,
+  ConversationTurn,
   LoopCheckpoint,
+  PageRegion,
   RuntimeDecision,
 } from '@pantomime/agent-protocol';
 import { scanA11yTree } from '../a11y/scanA11yTree';
@@ -24,16 +26,13 @@ import {
 import { postChat } from '../chat/client';
 import { AgentFocusFrame } from '../cursor/AgentFocusFrame';
 import { UiExecutor } from '../executor/uiExecutor';
-import type { PageRegion } from '@pantomime/agent-protocol';
+import { buildConversationPayload } from './conversationPayload';
 import {
   enhanceMermaidDiagrams,
   renderMarkdown,
   statusLabelFromPhase,
 } from './renderMarkdown';
-import {
-  isSnapshotThin,
-  waitForPageReady,
-} from './pageReady';
+import { isSnapshotThin, waitForPageReady } from './pageReady';
 import {
   buildConfirmMessage,
   classifyActRisk,
@@ -200,10 +199,7 @@ function panelToFabPos(
   );
 }
 
-function loadPos(
-  platformId: string,
-  persist: boolean,
-): WidgetPosition | null {
+function loadPos(platformId: string, persist: boolean): WidgetPosition | null {
   if (!persist) return null;
   try {
     const raw = localStorage.getItem(storageKey(platformId));
@@ -218,11 +214,7 @@ function loadPos(
   }
 }
 
-function saveFabPos(
-  platformId: string,
-  persist: boolean,
-  pos: WidgetPosition,
-) {
+function saveFabPos(platformId: string, persist: boolean, pos: WidgetPosition) {
   if (!persist) return;
   try {
     localStorage.setItem(
@@ -428,10 +420,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     return next;
   }
 
-  function beginDrag(
-    event: ReactPointerEvent<HTMLElement>,
-    isPanel: boolean,
-  ) {
+  function beginDrag(event: ReactPointerEvent<HTMLElement>, isPanel: boolean) {
     if (!draggable || event.button !== 0) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest?.('[data-aw-no-drag]')) return;
@@ -522,7 +511,15 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     if (next.left !== current.left || next.top !== current.top) {
       setSurfacePos(next);
     }
-  }, [open, dragging, panelEdges, messages.length, pendingAct, pendingExecute, statusText]);
+  }, [
+    open,
+    dragging,
+    panelEdges,
+    messages.length,
+    pendingAct,
+    pendingExecute,
+    statusText,
+  ]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -565,11 +562,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
       const h = handoffRef.current;
       if (!h?.active || yieldedRef.current) return;
       if (
-        isForeignLoopOwner(
-          platformId,
-          resolvedSessionId,
-          instanceIdRef.current,
-        )
+        isForeignLoopOwner(platformId, resolvedSessionId, instanceIdRef.current)
       ) {
         return;
       }
@@ -658,10 +651,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
   ) {
     const id = newId();
     setMessages((prev) => {
-      const next = [
-        ...prev,
-        { id, role, text, tool: extra?.tool },
-      ];
+      const next = [...prev, { id, role, text, tool: extra?.tool }];
       chatMessagesRef.current = next;
       return next;
     });
@@ -985,6 +975,11 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     const maxPageWaitRetries = options.fromHandoff ? 3 : 1;
     /** ask 中途停住时保留当前表单；done/answer/失败等结束时收起编辑态与下拉 */
     let shouldRestoreChrome = true;
+    const conversation: ConversationTurn[] = buildConversationPayload(
+      chatMessagesRef.current,
+      options.goal,
+      { welcomeText: WELCOME_TEXT },
+    );
 
     function loopAlive() {
       return !loopAbortRef.current && myGen === actLoopGeneration;
@@ -1163,6 +1158,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
               locale,
               snapshot,
               args,
+              conversation,
               loop: {
                 turn,
                 lastAct,
@@ -1176,9 +1172,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           {
             onStatus: (status) => {
               if (!loopAlive()) return;
-              setStatusText(
-                statusLabelFromPhase(status.phase, status.message),
-              );
+              setStatusText(statusLabelFromPhase(status.phase, status.message));
             },
             onTextDelta: (_delta, full) => {
               if (!loopAlive()) return;
@@ -1195,10 +1189,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
 
         if (decision.type === 'enrich') {
           enrichFocus = decision.focus;
-          ensureActivity(
-            'scan',
-            reply?.trim() || '页面信息不全，补充扫描结构',
-          );
+          ensureActivity('scan', reply?.trim() || '页面信息不全，补充扫描结构');
           setStatusText('正在补充扫描页面结构…');
           const fresh = scanPageRegions({ focus: decision.focus });
           regions = fresh;
@@ -1282,9 +1273,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           return;
         }
         if (decision.type === 'done') {
-          ensureBotMessage(
-            reply?.trim() || decision.summary || '完成',
-          );
+          ensureBotMessage(reply?.trim() || decision.summary || '完成');
           setStatusText('');
           finishHandoffIdle();
           return;
@@ -1332,8 +1321,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
 
           const risk =
             classifyActRisk(decision.act) ??
-            (decision.confirmRequired ||
-            decision.act.sensitivity === 'confirm'
+            (decision.confirmRequired || decision.act.sensitivity === 'confirm'
               ? ('sensitive' as const)
               : null);
           if (risk && !confirmAllowRef.current.has(risk)) {
@@ -1430,7 +1418,9 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
               lastAct = act;
               lastOk = false;
               lastError = msg;
-              pushMessage('activity', `这一步没做成：${msg}`, { tool: 'error' });
+              pushMessage('activity', `这一步没做成：${msg}`, {
+                tool: 'error',
+              });
               await persistHandoff('running', options.goal, args, {
                 turn,
                 lastAct,
@@ -1708,7 +1698,8 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           'button',
           {
             type: 'button',
-            className: 'agent-widget__header-btn agent-widget__header-btn--icon',
+            className:
+              'agent-widget__header-btn agent-widget__header-btn--icon',
             'data-aw-no-drag': 'true',
             onClick: closePanel,
             'aria-label': '收起',
@@ -1806,8 +1797,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
                   type: 'button',
                   className: 'agent-widget__msg-copy',
                   title: copiedMsgId === msg.id ? '已复制' : '复制',
-                  'aria-label':
-                    copiedMsgId === msg.id ? '已复制' : '复制消息',
+                  'aria-label': copiedMsgId === msg.id ? '已复制' : '复制消息',
                   onClick: (e: { stopPropagation: () => void }) => {
                     e.stopPropagation();
                     copyMessage(msg);

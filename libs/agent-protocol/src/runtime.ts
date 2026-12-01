@@ -40,6 +40,12 @@ export type RuntimeDecision =
       focus?: string[];
     };
 
+/** 发给模型的短对话轮次（不含 system/activity） */
+export interface ConversationTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface ChatRequest {
   platformId: string;
   sessionId: string;
@@ -53,6 +59,11 @@ export interface ChatRequest {
     args?: Record<string, unknown>;
     /** Observe-Act 闭环状态 */
     loop?: AgentLoopState;
+    /**
+     * 本轮之前的 user/assistant 短记忆（客户端裁剪）。
+     * 不含当前 message；服务端再做预算压缩。
+     */
+    conversation?: ConversationTurn[];
   };
 }
 

@@ -56,10 +56,10 @@ export class RuntimeController {
 
   /** 跨页/跨域闭环存档 */
   @Put('sessions/:sessionId/checkpoint')
-  putCheckpoint(
+  async putCheckpoint(
     @Param('sessionId') sessionId: string,
     @Body() body: LoopCheckpoint,
-  ): LoopCheckpoint {
+  ): Promise<LoopCheckpoint> {
     if (!body || body.v !== 1) {
       throw new BadRequestException('invalid checkpoint');
     }
@@ -85,14 +85,14 @@ export class RuntimeController {
   }
 
   @Get('sessions/:sessionId/checkpoint')
-  getCheckpoint(
+  async getCheckpoint(
     @Param('sessionId') sessionId: string,
     @Query('platformId') platformId?: string,
-  ): LoopCheckpoint {
+  ): Promise<LoopCheckpoint> {
     if (!platformId) {
       throw new BadRequestException('platformId query required');
     }
-    const cp = this.checkpoints.get(sessionId, platformId);
+    const cp = await this.checkpoints.get(sessionId, platformId);
     if (!cp) {
       throw new NotFoundException('checkpoint not found');
     }
