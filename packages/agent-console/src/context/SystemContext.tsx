@@ -1,24 +1,60 @@
-import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import {
-  MOCK_SYSTEMS,
-  type ConnectedSystem,
-} from '../data/mockSystems';
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import type { ConnectedPlatform } from '@pantomime/agent-protocol';
+import { listPlatforms } from '../platformApi';
+
+/** 与协议 ConnectedPlatform 对齐；兼容旧 ConnectedSystem 用法 */
+export type ConnectedSystem = ConnectedPlatform;
 
 interface SystemContextValue {
-  /** 已对接的全部系统（可同时存在多个） */
   systems: ConnectedSystem[];
+  loading: boolean;
+  error: string | null;
+  refresh: () => Promise<void>;
   getSystem: (id: string) => ConnectedSystem | undefined;
 }
 
 const SystemContext = createContext<SystemContextValue | null>(null);
 
 export function SystemProvider({ children }: { children: ReactNode }) {
+  const [systems, setSystems] = useState<ConnectedSystem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const rows = await listPlatforms();
+      setSystems(rows);
+    } catch (err) {
+      setSystems([]);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
   const value = useMemo(
     () => ({
-      systems: MOCK_SYSTEMS,
-      getSystem: (id: string) => MOCK_SYSTEMS.find((s) => s.id === id),
+      systems,
+      loading,
+      error,
+      refresh,
+      getSystem: (id: string) => systems.find((s) => s.id === id),
     }),
-    [],
+    [systems, loading, error, refresh],
   );
 
   return (

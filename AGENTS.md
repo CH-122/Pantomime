@@ -77,7 +77,8 @@ Pantomime/
    Console / Governance 发布 Manifest；Runtime 用快照 +（可选）已发布能力决策。未配置 `OPENAI_API_KEY` 时走规则引擎。
 
 5. **数据库**  
-   Schema 以 `db/init/*.sql` 为准。`TYPEORM_SYNC` 默认 `false`；仅本地缺表调试可临时打开，不要当常规方案。
+   Schema 以 `db/init/*.sql` 为准。`TYPEORM_SYNC` 默认 `false`；仅本地缺表调试可临时打开，不要当常规方案。  
+   **严禁使用数据库外键（FOREIGN KEY / REFERENCES）**；表间关联用普通字段 + 索引，完整性与级联删除由业务层处理。
 
 6. **Redis**  
    Checkpoint 与对话摘要缓存只走 Redis（`packages/agent-server/src/kv/`）。无进程内 Map 回退。

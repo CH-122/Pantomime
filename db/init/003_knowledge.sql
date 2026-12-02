@@ -1,5 +1,6 @@
 -- 平台知识库（文档 / 分块 / 任务 / 草稿图 / 已发布知识包）
 -- 对应 packages/agent-server/src/knowledge/entities/*
+-- 禁止外键：表间只用普通字段 + 索引，删除/一致性由业务层维护
 
 CREATE TABLE IF NOT EXISTS knowledge_documents (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -24,7 +25,8 @@ COMMENT ON TABLE knowledge_documents IS '知识库上传文档元数据与解析
 CREATE TABLE IF NOT EXISTS knowledge_chunks (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   "platformId"    varchar(128) NOT NULL,
-  "documentId"    uuid NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+  -- 不使用外键；删除文档时由业务层同步清理 chunks
+  "documentId"    uuid NOT NULL,
   "headingPath"   jsonb NOT NULL DEFAULT '[]',
   text            text NOT NULL,
   "order"         int NOT NULL DEFAULT 0,

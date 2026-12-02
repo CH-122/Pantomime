@@ -209,6 +209,11 @@ resolve: {
 | `GET` | `/v1/platforms/:platformId/drafts/:draftId` | 草稿详情 |
 | `POST` | `/v1/platforms/:platformId/drafts/:draftId/publish` | 发布草稿 |
 | `POST` | `/v1/platforms/:platformId/drafts/:draftId/save-and-publish` | 保存并发布 |
+| `GET` | `/v1/platforms` | 对接平台列表 |
+| `POST` | `/v1/platforms` | 新建平台 |
+| `PUT` | `/v1/platforms/:platformId` | 更新平台（名称/URL/描述） |
+| `DELETE` | `/v1/platforms/:platformId` | 删除平台台账 |
+| `GET` | `/v1/platforms/:platformId/meta` | 平台详情 |
 | `GET` | `/v1/platforms/:platformId/published` | 读取已发布 Manifest |
 | `POST` | `/v1/platforms/:platformId/knowledge/documents` | 上传知识文档（multipart `file`） |
 | `GET` | `/v1/platforms/:platformId/knowledge/documents` | 知识文档列表 |

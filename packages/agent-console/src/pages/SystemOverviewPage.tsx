@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import { Card, Col, Row, Space, Tag, Typography } from 'antd';
-import type { ConnectedSystem } from '../data/mockSystems';
+import type { ConnectedSystem } from '../context/SystemContext';
 import { SYSTEM_NAV_GROUPS, systemPath } from '../navigation';
 
 export function SystemOverviewPage({ system }: { system: ConnectedSystem }) {
@@ -19,9 +19,9 @@ export function SystemOverviewPage({ system }: { system: ConnectedSystem }) {
             <Typography.Text type="secondary">{system.baseUrl}</Typography.Text>
           ) : null}
         </Space>
-        <Typography.Paragraph type="secondary" className="mt-8px! mb-0!">
+        <div className="mt-8px text-14px text-muted leading-22px">
           {system.description}
-        </Typography.Paragraph>
+        </div>
       </div>
 
       {SYSTEM_NAV_GROUPS.filter((g) => g.id !== 'home').map((group) => (
@@ -39,12 +39,9 @@ export function SystemOverviewPage({ system }: { system: ConnectedSystem }) {
                         <Typography.Text strong>{mod.label}</Typography.Text>
                         <Tag>即将推出</Tag>
                       </Space>
-                      <Typography.Paragraph
-                        type="secondary"
-                        className="mb-0!"
-                      >
+                      <div className="text-13px text-muted leading-22px">
                         {mod.description}
-                      </Typography.Paragraph>
+                      </div>
                     </Space>
                   </Card>
                 ) : (
@@ -58,12 +55,9 @@ export function SystemOverviewPage({ system }: { system: ConnectedSystem }) {
                           <Typography.Text strong>{mod.label}</Typography.Text>
                           <Tag color="blue">打开</Tag>
                         </Space>
-                        <Typography.Paragraph
-                          type="secondary"
-                          className="mb-0!"
-                        >
+                        <div className="text-13px text-muted leading-22px">
                           {mod.description}
-                        </Typography.Paragraph>
+                        </div>
                       </Space>
                     </Card>
                   </Link>

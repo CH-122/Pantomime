@@ -4,7 +4,6 @@ import {
   Breadcrumb,
   Layout,
   Menu,
-  Space,
   Tag,
   Typography,
   theme,
@@ -26,7 +25,7 @@ import {
   systemPath,
   type SystemSection,
 } from '../navigation';
-import type { ConnectedSystem } from '../data/mockSystems';
+import type { ConnectedSystem } from '../context/SystemContext';
 
 const { Header, Sider, Content } = Layout;
 
@@ -65,31 +64,37 @@ export function Shell({ activeSystem, section, children }: ShellProps) {
 
   return (
     <Layout className="min-h-100vh">
-      <Header className="sticky top-0 z-20 flex items-center justify-between px-20px! border-b border-line backdrop-blur-12px">
+      <Header
+        className="sticky top-0 z-20 flex items-center justify-between px-20px! border-b border-line"
+        style={{
+          height: 64,
+          lineHeight: 'normal',
+          overflow: 'visible',
+        }}
+      >
         <Link
           to={systemsPath()}
-          className="flex items-center gap-12px text-ink no-underline"
+          className="flex items-center gap-10px text-ink no-underline min-w-0"
         >
           <span
-            className="w-8px h-24px rounded-3px bg-gradient-to-b from-#3d7de8 to-accent"
+            className="w-8px h-22px rounded-3px bg-gradient-to-b from-#3d7de8 to-accent shrink-0"
             aria-hidden
           />
-          <Space direction="vertical" size={0}>
-            <Typography.Text strong className="text-16px! leading-tight">
+          <span className="flex items-baseline gap-8px min-w-0">
+            <span className="text-16px font-600 whitespace-nowrap">
               Pantomime Console
-            </Typography.Text>
-            <Typography.Text type="secondary" className="text-12px!">
+            </span>
+            <span className="text-12px text-muted whitespace-nowrap">
               系统知识库
-            </Typography.Text>
-          </Space>
+            </span>
+          </span>
         </Link>
 
         {inSystem && activeSystem ? (
           <Breadcrumb
+            className="min-w-0"
             items={[
-              {
-                title: <Link to={systemsPath()}>对接系统</Link>,
-              },
+              { title: <Link to={systemsPath()}>对接系统</Link> },
               {
                 title: (
                   <Link to={systemPath(activeSystem.id, 'overview')}>
@@ -103,7 +108,9 @@ export function Shell({ activeSystem, section, children }: ShellProps) {
             ]}
           />
         ) : (
-          <Tag icon={<BookOutlined />}>URL 可分享 · 刷新保持位置</Tag>
+          <Tag icon={<BookOutlined />} className="m-0!">
+            URL 可分享 · 刷新保持位置
+          </Tag>
         )}
       </Header>
 
@@ -130,20 +137,16 @@ export function Shell({ activeSystem, section, children }: ShellProps) {
                   border: `1px solid ${token.colorBorderSecondary}`,
                 }}
               >
-                <Typography.Text strong>{activeSystem.name}</Typography.Text>
-                <div>
-                  <Typography.Text code copyable>
-                    {activeSystem.id}
-                  </Typography.Text>
+                <div className="text-14px font-600 mb-6px">
+                  {activeSystem.name}
                 </div>
+                <Typography.Text code copyable>
+                  {activeSystem.id}
+                </Typography.Text>
                 {activeSystem.baseUrl ? (
-                  <Typography.Paragraph
-                    type="secondary"
-                    ellipsis
-                    className="mb-0! mt-4px! text-12px!"
-                  >
+                  <div className="mt-6px text-12px text-muted break-all leading-20px">
                     {activeSystem.baseUrl}
-                  </Typography.Paragraph>
+                  </div>
                 ) : null}
               </div>
               <Menu
@@ -161,7 +164,7 @@ export function Shell({ activeSystem, section, children }: ShellProps) {
         ) : null}
 
         <Content className="p-20px md:p-24px w-full min-w-0">
-          <div className="w-full max-w-none">{children}</div>
+          {children}
         </Content>
       </Layout>
     </Layout>

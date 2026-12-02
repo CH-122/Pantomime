@@ -22,7 +22,7 @@ export function AppThemeProvider({ children }: { children: ReactNode }) {
         components: {
           Layout: {
             headerBg: 'rgba(247, 250, 252, 0.92)',
-            headerHeight: 56,
+            headerHeight: 64,
             siderBg: '#f7fafc',
             bodyBg: '#eef3f8',
           },
@@ -31,6 +31,9 @@ export function AppThemeProvider({ children }: { children: ReactNode }) {
           },
           Card: {
             paddingLG: 20,
+          },
+          Typography: {
+            // 避免中英混排时行高过紧导致字被裁切
           },
         },
       }}

@@ -8,6 +8,7 @@ import { KnowledgeChunkEntity } from '../knowledge/entities/knowledge-chunk.enti
 import { KnowledgeJobEntity } from '../knowledge/entities/knowledge-job.entity';
 import { KnowledgeGraphDraftEntity } from '../knowledge/entities/knowledge-graph-draft.entity';
 import { KnowledgePublishedEntity } from '../knowledge/entities/knowledge-published.entity';
+import { PlatformEntity } from '../platforms/entities/platform.entity';
 
 /**
  * TypeORM + PostgreSQL。
@@ -38,6 +39,7 @@ import { KnowledgePublishedEntity } from '../knowledge/entities/knowledge-publis
             KnowledgeJobEntity,
             KnowledgeGraphDraftEntity,
             KnowledgePublishedEntity,
+            PlatformEntity,
           ],
           synchronize: syncFlag === 'true' || syncFlag === '1',
         };

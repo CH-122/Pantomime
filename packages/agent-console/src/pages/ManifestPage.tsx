@@ -13,7 +13,7 @@ import {
   saveAndPublishDraft,
   saveDraft,
 } from '../api';
-import type { ConnectedSystem } from '../data/mockSystems';
+import type { ConnectedSystem } from '../context/SystemContext';
 import { FeatureEditor } from '../components/FeatureEditor';
 
 type EditMode = 'draft' | 'published';

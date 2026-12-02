@@ -22,7 +22,7 @@ import type {
   KnowledgeGraphDraft,
   PlatformKnowledgePackage,
 } from '@pantomime/agent-protocol';
-import type { ConnectedSystem } from '../data/mockSystems';
+import type { ConnectedSystem } from '../context/SystemContext';
 import {
   getKnowledgeDraft,
   getPublishedKnowledge,

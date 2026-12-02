@@ -1,4 +1,4 @@
-import type { ConnectedSystem } from '../data/mockSystems';
+import type { ConnectedSystem } from '../context/SystemContext';
 import { PlaceholderPage } from './PlaceholderPage';
 
 export function CodePage({ system }: { system: ConnectedSystem }) {

@@ -29,7 +29,7 @@ import type {
   KnowledgePriority,
   KnowledgeReviewStatus,
 } from '@pantomime/agent-protocol';
-import type { ConnectedSystem } from '../data/mockSystems';
+import type { ConnectedSystem } from '../context/SystemContext';
 import {
   batchReviewKnowledge,
   deleteKnowledgeDocument,

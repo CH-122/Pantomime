@@ -1,5 +1,5 @@
 import { Card, Tag, Typography } from 'antd';
-import type { ConnectedSystem } from '../data/mockSystems';
+import type { ConnectedSystem } from '../context/SystemContext';
 
 interface PlaceholderPageProps {
   system: ConnectedSystem;

@@ -17,6 +17,12 @@ export type {
 } from './graph';
 
 export type {
+  ConnectedPlatform,
+  CreatePlatformInput,
+  UpdatePlatformInput,
+} from './platform';
+
+export type {
   KnowledgeSourceKind,
   KnowledgeReviewStatus,
   KnowledgePriority,

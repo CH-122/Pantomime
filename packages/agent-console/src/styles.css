@@ -17,9 +17,23 @@ body {
   margin: 0;
 }
 
-/* Ant Layout 全宽内容，避免旧版窄栏 */
+/* Ant Layout：全宽 + 顶栏不被默认 line-height 裁切 */
 .ant-layout-content {
   width: 100%;
+}
+
+.ant-layout-header {
+  line-height: normal !important;
+  overflow: visible !important;
+}
+
+/* 卡片描述不被裁切 */
+.ant-card .ant-card-body {
+  overflow: visible;
+}
+
+.ant-typography {
+  line-height: 1.6;
 }
 
 /* ---------- Manifest / FeatureEditor（后续可迁 antd Form） ---------- */
