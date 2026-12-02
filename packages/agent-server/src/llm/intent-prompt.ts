@@ -9,14 +9,14 @@ import { projectSnapshotIntentPreview } from './snapshot-for-prompt';
 export function buildIntentSystemPrompt(): string {
   return `你是网页操作助手的意图分类器。根据用户当前话与可选对话上下文，判断意图类别。
 
-类别定义：
+类别定义（按语义判断，不要靠固定业务词表）：
 - describe_page：询问当前页有什么、有哪些内容/按钮/功能、描述/介绍页面
-- operate：要求代为操作（点击、填写、提交、加入课程、搜索等）；含承接上文的短追问（如「继续」「用 123」「点确定」）
+- operate：要求代为操作页面（点击、填写、提交、搜索、生成并填入、完善异常展示数据等）；含承接上文的短追问与澄清答复
 - navigate：要求打开/跳转某个页面或路由
 - chat：闲聊、身份询问、与当前页无关的问题
 - unknown：实在无法判断
 
-若有 conversation.summary / conversation.recent，用它们理解指代与省略，但 intent 以当前 message 为主。
+若有 conversation 文本（summary:/user:/assistant:），用它理解指代与省略，但 intent 以当前 message 为主。短答复若明显是在回答助手上一轮追问，判 operate，不要判 chat。
 
 只输出 JSON：
 {

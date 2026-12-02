@@ -51,7 +51,8 @@ function orchestrateA11y(
       return {
         decision: {
           type: 'answer',
-          markdown: '我主要帮你理解当前页并代为操作。可以问「当前页有什么」，或说「帮我加入课程」。',
+          markdown:
+            '我主要帮你理解当前页并代为操作。可以问「当前页有什么」，或直接说想做的事。',
         },
         reply:
           '我主要帮你理解当前页并代为操作。可以问「当前页有什么」，或直接说想做的事。',
@@ -68,19 +69,17 @@ function orchestrateA11y(
   const intent = detectIntent(request.message, enabled);
 
   if (!intent) {
-    // 未匹配操作意图时，直接概括当前页，避免空洞的「没识别到」
-    const page = describePageFromSnapshot(snapshot);
+    // 无匹配 Manifest：不要把「操作目标」答成整页清单（易误导）
     const names = enabled.map((f) => `「${f.title}」`).join('、');
-    const tip = names
-      ? `\n\n已知能力：${names}。也可以直接说要我帮你做什么。`
-      : '\n\n也可以直接说要我帮你做什么，例如「帮我加入课程」。';
     return {
       decision: {
-        type: 'answer',
-        markdown: `${page.decision.type === 'answer' ? page.decision.markdown : page.reply}${tip}`,
-        relatedFeatureIds: enabled.map((f) => f.featureId),
+        type: 'ask',
+        question: names
+          ? `规则引擎无法理解该操作。已发布能力：${names}。请换种说法，或确认模型服务可用后再试。`
+          : '规则引擎无法完成该操作。请确认模型服务可用，或先发布相关能力后再试。',
       },
-      reply: `${page.reply}${tip}`,
+      reply:
+        '这一步需要模型来理解并操作页面；本地规则兜底没法替你改页面内容。请检查模型配置后重试。',
     };
   }
 
@@ -99,7 +98,7 @@ function orchestrateA11y(
         missingParams: missing,
       },
       reply: `好的，准备「${intent.feature.title}」。请告诉我${missing
-        .map((p) => paramLabel(p))
+        .map((p) => paramLabelsFor(intent.feature, p).slice(-1)[0] || p)
         .join('、')}。`,
     };
   }
@@ -120,7 +119,7 @@ function orchestrateA11y(
     };
   }
 
-  const next = planNextAct(intent.kind, snapshot, args, history);
+  const next = planNextAct(intent.feature, snapshot, args, history);
   if (!next) {
     return {
       decision: {
@@ -156,21 +155,18 @@ function orchestrateA11y(
   };
 }
 
+/**
+ * 无 LLM 时的通用单步：只靠 Manifest 标题/参数名与 a11y 结构，
+ * 不内置某一宿主业务剧本。
+ */
 function planNextAct(
-  kind: IntentKind,
+  feature: ManifestFeature,
   snapshot: PageSnapshot,
   args: Record<string, unknown>,
   history: Array<{ act: AgentAct; ok: boolean }>,
 ): { act: AgentAct; reply: string } | null {
-  if (kind === 'join_course') {
-    return planJoinCourse(snapshot, args, history);
-  }
-  if (kind === 'navigate') {
-    const route = String(args.route ?? args.path ?? '');
-    if (!route) return null;
-    if (history.some((h) => h.act.action === 'navigate' && h.ok)) {
-      return null;
-    }
+  const route = String(args.route ?? args.path ?? '');
+  if (route && !history.some((h) => h.act.action === 'navigate' && h.ok)) {
     return {
       act: {
         action: 'navigate',
@@ -181,195 +177,148 @@ function planNextAct(
       reply: `正在打开 ${route}`,
     };
   }
-  if (kind === 'search') {
-    const query = String(args.query ?? '');
-    const box = findNode(snapshot.tree, (n) => {
-      if (n.role !== 'textbox') return false;
-      return /搜索|查找|search|关键词/i.test(n.name);
-    });
-    if (box && normalize(box.value) !== normalize(query)) {
-      if (alreadyDid(history, 'fill', box.uid)) return null;
-      return {
-        act: {
-          action: 'fill',
-          uid: box.uid,
-          text: query,
-          description: `填写搜索：${query}`,
-          sensitivity: 'none',
-        },
-        reply: `在「${box.name}」填入搜索词`,
-      };
-    }
-    const btn = findNode(snapshot.tree, (n) => {
-      if (n.states?.includes('disabled')) return false;
-      return (
-        (n.role === 'button' || n.role === 'link') &&
-        /搜索|查找|search/i.test(n.name)
-      );
-    });
-    if (btn && !alreadyDid(history, 'click', btn.uid)) {
-      return {
-        act: {
-          action: 'click',
-          uid: btn.uid,
-          description: `点击「${btn.name}」`,
-          sensitivity: 'none',
-        },
-        reply: `点击「${btn.name}」`,
-      };
-    }
-    return null;
-  }
-  return null;
-}
 
-function planJoinCourse(
-  snapshot: PageSnapshot,
-  args: Record<string, unknown>,
-  history: Array<{ act: AgentAct; ok: boolean }>,
-): { act: AgentAct; reply: string } | null {
-  const classCode = String(args.classCode ?? '');
-
-  const codeBox = findNode(snapshot.tree, (n) => {
-    if (n.role !== 'textbox') return false;
-    return /班级码|课程码|请输入|class\s*code|加课/i.test(n.name);
-  });
-
-  if (codeBox && normalize(codeBox.value) !== normalize(classCode)) {
-    if (alreadyDid(history, 'fill', codeBox.uid) && normalize(codeBox.value) === normalize(classCode)) {
-      // 已填对
-    } else {
-      return {
-        act: {
-          action: 'fill',
-          uid: codeBox.uid,
-          text: classCode,
-          description: `填写班级码 ${classCode}`,
-          sensitivity: 'none',
-        },
-        reply: `找到输入框「${codeBox.name}」，填入班级码`,
-      };
-    }
+  for (const [key, raw] of Object.entries(args)) {
+    if (key === 'route' || key === 'path') continue;
+    if (typeof raw !== 'string' && typeof raw !== 'number') continue;
+    const text = String(raw).trim();
+    if (!text) continue;
+    const box = findFillTarget(snapshot.tree, key, feature, text);
+    if (!box) continue;
+    if (normalize(box.value) === normalize(text)) continue;
+    if (alreadyDid(history, 'fill', box.uid)) continue;
+    return {
+      act: {
+        action: 'fill',
+        uid: box.uid,
+        text,
+        description: `填写「${box.name || key}」`,
+        sensitivity: 'none',
+      },
+      reply: `在「${box.name || key}」填入内容`,
+    };
   }
 
-  if (codeBox && normalize(codeBox.value) === normalize(classCode)) {
-    const submit = findNode(snapshot.tree, (n) => {
-      if (n.states?.includes('disabled')) return false;
-      if (n.role !== 'button' && n.role !== 'link') return false;
-      return /提交|确定|确认|加入|加课|完成/i.test(n.name);
-    });
-    if (submit && !alreadyDid(history, 'click', submit.uid)) {
-      return {
-        act: {
-          action: 'click',
-          uid: submit.uid,
-          description: `点击「${submit.name}」`,
-          sensitivity: 'confirm',
-        },
-        reply: `班级码已填好，下一步点击「${submit.name}」`,
-      };
-    }
-  }
-
-  // 输入框尚未出现：先点「加入课程」类入口
-  const openBtn = findNode(snapshot.tree, (n) => {
-    if (n.states?.includes('disabled')) return false;
-    if (n.role !== 'button' && n.role !== 'link') return false;
-    return /加入课程|加课|加入班级/i.test(n.name);
-  });
-  if (openBtn && !alreadyDid(history, 'click', openBtn.uid)) {
-    // 若页面上已有班级码输入框，不必再点入口
-    if (!codeBox) {
-      return {
-        act: {
-          action: 'click',
-          uid: openBtn.uid,
-          description: `点击「${openBtn.name}」`,
-          sensitivity: 'none',
-        },
-        reply: `先点击「${openBtn.name}」打开入口`,
-      };
-    }
-  }
-
-  // 有输入框但没找到提交按钮，且入口按钮存在且未点过 — 可能同页
-  if (codeBox && openBtn && !alreadyDid(history, 'click', openBtn.uid)) {
-    // 同页已有输入，跳过
-  }
-
-  if (
-    codeBox &&
-    normalize(codeBox.value) === normalize(classCode) &&
-    history.some((h) => h.ok && isSubmitLike(h.act))
-  ) {
-    return null;
+  const click = findClickTarget(snapshot.tree, feature, history);
+  if (click) {
+    const submitish = isSubmitLikeName(click.name || '');
+    return {
+      act: {
+        action: 'click',
+        uid: click.uid,
+        description: `点击「${click.name}」`,
+        sensitivity: submitish ? 'confirm' : 'none',
+      },
+      reply: `点击「${click.name}」`,
+    };
   }
 
   return null;
 }
-
-type IntentKind = 'join_course' | 'navigate' | 'search' | 'generic';
 
 interface DetectedIntent {
-  kind: IntentKind;
   feature: ManifestFeature;
 }
 
+/** 仅匹配已发布 Manifest；无宿主关键词分支、不合成假能力 */
 function detectIntent(
   message: string,
   features: ManifestFeature[],
 ): DetectedIntent | null {
-  const text = message.toLowerCase();
-
-  // 先按关键词
-  if (text.includes('加入') || text.includes('加课') || text.includes('班级码')) {
-    const feature =
-      features.find((f) => f.featureId.includes('join')) ??
-      syntheticFeature('course.join_by_code', '加入课程', ['classCode']);
-    return { kind: 'join_course', feature };
-  }
-  if (text.includes('搜索') || text.includes('查找')) {
-    const feature =
-      features.find((f) => f.featureId.includes('search')) ??
-      syntheticFeature('page.search', '搜索', ['query']);
-    return { kind: 'search', feature };
-  }
-  if (text.includes('打开') || text.includes('跳转') || text.includes('前往')) {
-    const feature =
-      features.find((f) => f.featureId.includes('nav')) ??
-      syntheticFeature('page.navigate', '打开页面', ['route']);
-    return { kind: 'navigate', feature };
-  }
-
-  // 回退：Manifest 标题匹配
   const picked = pickFeature(message, features);
   if (!picked) return null;
-  if (picked.featureId.includes('join')) {
-    return { kind: 'join_course', feature: picked };
-  }
-  if (picked.featureId.includes('search')) {
-    return { kind: 'search', feature: picked };
-  }
-  if (picked.featureId.includes('nav')) {
-    return { kind: 'navigate', feature: picked };
-  }
-  return { kind: 'generic', feature: picked };
+  return { feature: picked };
 }
 
-function syntheticFeature(
-  featureId: string,
-  title: string,
-  required: string[],
-): ManifestFeature {
-  return {
-    featureId,
-    title,
-    description: title,
-    parameters: { type: 'object', required },
-    enabled: true,
-    steps: [],
-    source: 'auto',
-  };
+function findFillTarget(
+  tree: A11yNode[],
+  paramKey: string,
+  feature: ManifestFeature,
+  expected: string,
+): A11yNode | null {
+  const labels = paramLabelsFor(feature, paramKey).map((s) => s.toLowerCase());
+  const scored = tree
+    .filter(
+      (n) =>
+        (n.role === 'textbox' || n.role === 'combobox') &&
+        !n.states?.includes('disabled'),
+    )
+    .map((n) => {
+      const name = (n.name || '').toLowerCase();
+      let score = 0;
+      for (const label of labels) {
+        if (label && name.includes(label)) score += 8;
+      }
+      if (!normalize(n.value) || normalize(n.value) !== normalize(expected)) {
+        score += 1;
+      }
+      return { n, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score);
+  if (scored[0]) return scored[0].n;
+  // 无标签命中时：取第一个空/未对齐的输入框（弱兜底）
+  return (
+    tree.find(
+      (n) =>
+        n.role === 'textbox' &&
+        !n.states?.includes('disabled') &&
+        normalize(n.value) !== normalize(expected),
+    ) ?? null
+  );
+}
+
+function findClickTarget(
+  tree: A11yNode[],
+  feature: ManifestFeature,
+  history: Array<{ act: AgentAct; ok: boolean }>,
+): A11yNode | null {
+  const tokens = tokenize(
+    `${feature.title} ${feature.description} ${feature.featureId}`,
+  ).filter((t) => t.length >= 2);
+  const tried = new Set(
+    history.map((h) => h.act.uid).filter((u): u is string => Boolean(u)),
+  );
+  const scored = tree
+    .filter(
+      (n) =>
+        n.uid &&
+        !tried.has(n.uid) &&
+        !n.states?.includes('disabled') &&
+        (n.clickable ||
+          n.role === 'button' ||
+          n.role === 'link' ||
+          n.category === 'action'),
+    )
+    .map((n) => {
+      const name = (n.name || '').toLowerCase();
+      let score = 0;
+      for (const t of tokens) {
+        if (name.includes(t.toLowerCase())) score += 3;
+      }
+      if (isSubmitLikeName(n.name || '')) score += 2;
+      if ((n.name || '').length > 0 && (n.name || '').length <= 16) score += 1;
+      return { n, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score);
+  return scored[0]?.n ?? null;
+}
+
+function paramLabelsFor(feature: ManifestFeature, key: string): string[] {
+  const labels = [key];
+  const props = (
+    feature.parameters as
+      | { properties?: Record<string, { title?: unknown }> }
+      | undefined
+  )?.properties;
+  const title = props?.[key]?.title;
+  if (typeof title === 'string' && title.trim()) labels.push(title.trim());
+  return labels;
+}
+
+function isSubmitLikeName(name: string): boolean {
+  return /提交|确定|确认|完成|submit|confirm|ok/i.test(name);
 }
 
 function findNode(
@@ -394,7 +343,7 @@ function alreadyDid(
 
 function isSubmitLike(act?: AgentAct): boolean {
   if (!act || act.action !== 'click') return false;
-  return /提交|确定|确认|加入|加课|完成/i.test(act.description ?? '');
+  return isSubmitLikeName(act.description ?? '');
 }
 
 function normalize(value: unknown): string {
@@ -428,7 +377,7 @@ function orchestrateManifest(
         markdown: `我可以协助：${names || '（暂无启用能力）'}`,
         relatedFeatureIds: enabled.map((f) => f.featureId),
       },
-      reply: `我没识别到具体操作。当前可执行：${names || '无'}。你可以试试「帮我加入课程，班级码 XXX」。`,
+      reply: `我没识别到具体操作。当前可执行：${names || '无'}。请用能力名称或目标描述再说一次。`,
     };
   }
 
@@ -443,7 +392,7 @@ function orchestrateManifest(
     return {
       decision,
       reply: `好的，准备执行「${feature.title}」。请告诉我${missing
-        .map((p) => paramLabel(p))
+        .map((p) => paramLabelsFor(feature, p).slice(-1)[0] || p)
         .join('、')}。`,
     };
   }
@@ -493,24 +442,6 @@ function pickFeature(
     for (const token of tokenize(hay)) {
       if (token.length >= 2 && text.includes(token)) score += 2;
     }
-    if (
-      feature.featureId.includes('join') &&
-      (text.includes('加入') || text.includes('加课') || text.includes('班级码'))
-    ) {
-      score += 5;
-    }
-    if (
-      feature.featureId.includes('nav') &&
-      (text.includes('打开') || text.includes('跳转') || text.includes('前往'))
-    ) {
-      score += 3;
-    }
-    if (
-      feature.featureId.includes('search') &&
-      (text.includes('搜索') || text.includes('查找'))
-    ) {
-      score += 3;
-    }
     if (!best || score > best.score) {
       best = { feature, score };
     }
@@ -527,6 +458,7 @@ function tokenize(text: string): string[] {
     .filter(Boolean);
 }
 
+/** 按 Manifest 参数名/title 从用户话里抽值，不绑某一业务字段话术 */
 function extractArgs(
   message: string,
   feature: ManifestFeature,
@@ -534,24 +466,28 @@ function extractArgs(
   const args: Record<string, unknown> = {};
   const required = getRequiredParams(feature);
 
-  if (required.includes('classCode')) {
-    const match =
-      message.match(/班级码\s*[:：]?\s*([A-Za-z0-9_-]+)/) ||
-      message.match(/class(?:Code)?\s*[=:：]?\s*([A-Za-z0-9_-]+)/i) ||
-      message.match(/(\d{4,})/);
-    if (match?.[1]) args.classCode = match[1];
+  for (const key of required) {
+    for (const label of paramLabelsFor(feature, key)) {
+      const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = message.match(
+        new RegExp(`${escaped}\\s*[=:：]?\\s*([\\w/-]+)`, 'i'),
+      );
+      if (match?.[1]) {
+        args[key] = match[1];
+        break;
+      }
+    }
   }
 
-  if (required.includes('query')) {
-    const match = message.match(/搜索\s*[:：]?\s*(.+)$/);
-    if (match?.[1]) args.query = match[1].trim();
-  }
-
-  if (required.includes('route') || required.includes('path')) {
-    const match = message.match(/打开\s*([/\w-]+)/);
-    if (match?.[1]) {
-      args.route = match[1];
-      args.path = match[1];
+  if (
+    (required.includes('route') || required.includes('path')) &&
+    args.route === undefined &&
+    args.path === undefined
+  ) {
+    const match = message.match(/\/[\w/-]+/);
+    if (match?.[0]) {
+      args.route = match[0];
+      args.path = match[0];
     }
   }
 
@@ -580,9 +516,3 @@ function missingRequiredParams(
   });
 }
 
-function paramLabel(key: string) {
-  if (key === 'classCode') return '班级码';
-  if (key === 'query') return '搜索关键词';
-  if (key === 'route' || key === 'path') return '页面路径';
-  return key;
-}

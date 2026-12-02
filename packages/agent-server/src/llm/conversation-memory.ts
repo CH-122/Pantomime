@@ -10,13 +10,26 @@ export interface CompactConversation {
   recent: ConversationTurn[];
 }
 
+/** Redis 中对话摘要缓存载荷；fingerprint 对不上则丢弃 */
+export interface CachedConversationSummary {
+  v: 1;
+  fingerprint: string;
+  summary: string;
+}
+
 export interface CompactConversationOptions {
   /** 更早内容过长时可选 LLM 摘要；失败由调用方忽略并回退抽取式 */
   summarize?: (olderText: string) => Promise<string>;
-  /** 会话级缓存摘要（如 Redis）；命中则跳过 LLM 摘要 */
+  /**
+   * 已校验指纹的缓存摘要。调用方须保证 fingerprint 与当前 older 一致；
+   * 不一致时不要传入。
+   */
   cachedSummary?: string | null;
-  /** 新产生 LLM 摘要时回调，便于写回缓存 */
-  onSummary?: (summary: string) => Promise<void> | void;
+  /** 新产生 LLM 摘要时回调（含 fingerprint），便于写回缓存 */
+  onSummary?: (
+    summary: string,
+    fingerprint: string,
+  ) => Promise<void> | void;
 }
 
 /**
@@ -29,12 +42,13 @@ export async function compactConversation(
 ): Promise<CompactConversation> {
   const normalized = normalizeTurns(turns);
   if (!normalized.length) {
-    const cached = options?.cachedSummary?.trim();
-    return cached ? fitBudget({ summary: cached, recent: [] }) : { recent: [] };
+    // 无对话时不沿用旧摘要，避免换话题后空请求仍带着旧目标
+    return { recent: [] };
   }
 
   const recent = normalized.slice(-RECENT_MAX);
   const older = normalized.slice(0, Math.max(0, normalized.length - RECENT_MAX));
+  const fingerprint = olderTurnsFingerprint(older);
 
   let summary: string | undefined;
   if (older.length) {
@@ -49,7 +63,7 @@ export async function compactConversation(
           const llmSummary = (await options.summarize(summary)).trim();
           if (llmSummary) {
             summary = clip(llmSummary, OLDER_LLM_THRESHOLD);
-            await options.onSummary?.(summary);
+            await options.onSummary?.(summary, fingerprint);
           }
         } catch {
           // 保持抽取式
@@ -61,15 +75,81 @@ export async function compactConversation(
   return fitBudget({ summary, recent });
 }
 
-/** 供 intent/act/stream 拼进 payload 的对话块 */
+/**
+ * 供 intent/act/stream 拼进 payload 的对话文本（非 JSON 数组）。
+ * 例：
+ *   summary: ...
+ *   user: ...
+ *   assistant: ...
+ */
 export function conversationBlock(
   compact: CompactConversation,
-): Record<string, unknown> | undefined {
+): string | undefined {
   if (!compact.summary && compact.recent.length === 0) return undefined;
-  const block: Record<string, unknown> = {};
-  if (compact.summary) block.summary = compact.summary;
-  if (compact.recent.length) block.recent = compact.recent;
-  return block;
+  const lines: string[] = [];
+  if (compact.summary) {
+    lines.push(`summary: ${compact.summary}`);
+  }
+  for (const t of compact.recent) {
+    lines.push(`${t.role}: ${t.content}`);
+  }
+  return lines.length ? lines.join('\n') : undefined;
+}
+
+/** 操作闭环中（已有 turn/history）可不带对话，避免与 loop 重复 */
+export function isActLoopRequest(request: {
+  context?: { loop?: { turn?: number; history?: unknown[] } };
+}): boolean {
+  const turn = request.context?.loop?.turn ?? 0;
+  const historyLen = request.context?.loop?.history?.length ?? 0;
+  return turn > 0 || historyLen > 0;
+}
+
+/** 当前请求「更早段」指纹；与缓存比对决定是否复用摘要 */
+export function conversationOlderFingerprint(
+  turns: ConversationTurn[] | undefined,
+): string | null {
+  const normalized = normalizeTurns(turns);
+  if (normalized.length <= RECENT_MAX) return null;
+  const older = normalized.slice(0, normalized.length - RECENT_MAX);
+  return olderTurnsFingerprint(older);
+}
+
+export function parseCachedConversationSummary(
+  raw: string | null | undefined,
+): CachedConversationSummary | null {
+  if (!raw?.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<CachedConversationSummary>;
+    if (
+      parsed?.v === 1 &&
+      typeof parsed.fingerprint === 'string' &&
+      parsed.fingerprint &&
+      typeof parsed.summary === 'string' &&
+      parsed.summary.trim()
+    ) {
+      return {
+        v: 1,
+        fingerprint: parsed.fingerprint,
+        summary: parsed.summary.trim(),
+      };
+    }
+  } catch {
+    // 兼容旧版纯文本摘要：无法校验指纹，一律视为失效
+  }
+  return null;
+}
+
+export function serializeCachedConversationSummary(
+  fingerprint: string,
+  summary: string,
+): string {
+  const payload: CachedConversationSummary = {
+    v: 1,
+    fingerprint,
+    summary,
+  };
+  return JSON.stringify(payload);
 }
 
 function normalizeTurns(
@@ -84,6 +164,11 @@ function normalizeTurns(
     out.push({ role: t.role, content });
   }
   return out;
+}
+
+function olderTurnsFingerprint(older: ConversationTurn[]): string {
+  const raw = older.map((t) => `${t.role}:${t.content}`).join('\n');
+  return simpleHash(raw);
 }
 
 function extractiveSummary(older: ConversationTurn[]): string {
@@ -130,4 +215,13 @@ function measure(
 function clip(text: string, max: number): string {
   if (text.length <= max) return text;
   return `${text.slice(0, Math.max(0, max - 1))}…`;
+}
+
+function simpleHash(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
 }

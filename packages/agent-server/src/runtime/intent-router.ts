@@ -5,7 +5,7 @@
 
 export type RouteIntent =
   | 'describe_page' // 当前页有什么、有哪些内容/按钮
-  | 'operate' // 代操作：点击、填写、加课等
+  | 'operate' // 代操作：点击、填写、提交等
   | 'navigate' // 打开/跳转某页
   | 'chat' // 闲聊或与页面无关
   | 'unknown';
@@ -113,20 +113,20 @@ function isNavigate(text: string): boolean {
   if (/(跳转|前往|进入)\s*(到)?\s*(页面|页|路由)?/.test(text)) return true;
   if (
     /打开.{0,10}(页面|页)/.test(text) &&
-    !/(加入|提交|搜索|填写)/.test(text)
+    !/(提交|搜索|填写|点击)/.test(text)
   ) {
     return true;
   }
   return false;
 }
 
+/** 无 LLM 时的极简兜底；业务语义交给意图模型，不在此堆宿主词表 */
 function isOperate(text: string): boolean {
   const patterns = [
     /帮我/,
     /(点击|点一下|按下)/,
     /(填写|填入|输入)/,
     /(提交|确认执行)/,
-    /(加入课程|加课|班级码)/,
     /(搜索|查找).{0,12}/,
     /(执行|操作一下|代我)/,
   ];

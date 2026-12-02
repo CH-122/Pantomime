@@ -4,6 +4,9 @@
 
 > 本仓库与具体业务系统解耦；宿主只需引入 SDK 产物并提供少量挂载参数。
 
+**Agent 怎么跑起来的（人读版）：** [docs/agent-运行流程.md](./docs/agent-运行流程.md)  
+**对照源码的流程规格：** [docs/superpowers/specs/2026-12-01-agent-runtime-flow.md](./docs/superpowers/specs/2026-12-01-agent-runtime-flow.md)
+
 ---
 
 ## 特性

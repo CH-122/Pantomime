@@ -4,6 +4,7 @@ import type {
   PublishedManifest,
 } from '@pantomime/agent-protocol';
 import type { RouteIntent } from '../runtime/intent-router';
+import { sanitizeArgs } from './args-sanitize';
 import {
   conversationBlock,
   type CompactConversation,
@@ -12,49 +13,45 @@ import {
   inferMutationMode,
   mutationModeLabel,
 } from './mutation-mode';
-import { projectSnapshotForPrompt } from './snapshot-for-prompt';
 
 /** 系统提示：在已判定意图下做 answer 或单步 act */
 export function buildActSystemPrompt(intent: RouteIntent): string {
   return `你是嵌入第三方系统的网页操作智能体。用户意图已被分类为：${intent}。
 请结合当前页 a11y 快照与对话上下文决策，但快照不完整、不可作为唯一依据。
-若有 conversation.summary / conversation.recent，用它们理解指代、省略参数与「继续/就这个」类追问。
+若有 conversation 文本，用它理解指代、省略参数与「继续/就这个」类追问；操作闭环中以 goal + args + loop 为准。
+snapshot.tree 为缩进文本 a11y 树（见 treeFmt）：2 空格缩进表示父子；行格式 role "name" #uid [clk|hov|val=|st=|cat=|lv=]。act.uid 必须抄自 # 后面的标识（不要带 # 号）；regions 同理。
+策略：先探索（导航/悬停/进相关区），改数据前才卡不确定。新增≠编辑；找不到匹配入口经探索后再问。若宿主注册了业务动作且参数齐全可用 hostInvoke；否则用页面控件探索执行。
 
 意图对照：
-1) describe_page → type=answer；综合 tree + textOutline；禁止 click/fill/hover。
-2) operate → 只规划【下一步】act；缺参用 ask；完成用 done。
-3) navigate → 优先 click 同名入口；不要臆造 route。
+1) describe_page → type=answer；综合 tree + outline；禁止 click/fill/hover。
+2) operate → 只规划【下一步】act / fill；缺参用 ask；完成用 done。禁止把操作任务做成页面清单说明（type=answer 复述树/大纲/能力表）。
+3) navigate → 优先 click 语义匹配的入口；不要臆造 route。
 4) chat → type=answer。
 5) unknown → ask 或 answer。
 
-不确定原则（只约束「改数据」，不阻止探索）：
-- 导航/展开/进入相关区域：首页没有精确入口时也要先探索（点菜单、卡片、姓名/标题、Tab、悬停揭开），禁止第一步就 ask「找不到」或「请确认是不是您的」。
-- 写入/改写/删除/提交前：目标控件或目标条目不唯一、语义对不上、参数用户没给 → 才 ask；禁止用「差不多」的入口硬改数据。
-- 禁止替代凑合：找不到新增就编辑、改错行、缺字段瞎填。
-- fill 的 text 必须来自用户原话、对话上下文或已确认参数；禁止臆造字段值。
-- 身份/归属存疑（多个同名入口）时：可先进入最相关入口探索；真正要改数据且仍无法区分时再 ask。
+原则（跨宿主通用，禁止依赖某一业务站点的固定词表）：
+- 用 goal 的语义选控件：目标词不必等于按钮文案；从 snapshot 结构判断相关入口。
+- 先探索再放弃：点菜单/卡片/Tab/标题、hover 揭开；禁止第一步就 ask「找不到」。
+- 已在目标相关页：优先就地编辑/填写，不要无关绕路。
+- 改数据前：目标不唯一或参数不足 → ask；禁止「差不多」硬改。
+- fill 取值（语义自判，不靠关键词表）：
+  · 安全凭证（密码、验证码、支付口令、用户未提供的一次性口令）禁止臆造。
+  · 若用户授权代写/完善/生成看起来真实的内容：对页面上需展示的普通资料字段按真实风格撰写并填入；明显占位/测试痕迹的值视为待改。
+  · 未授权代写时：不得编造凭证；自由文本仅在用户明确要求生成时撰写。
+  · 方向完全不清时才 ask 一句；已有足够上下文则直接做。
+- 敏感操作才 sensitivity=confirm：navigate、hostInvoke、发送/提交、删除、支付、签约授权类。页内探索与 fill/hover 用 none。
+- click/fill/hover 必须带树中真实 uid（不要带 #）；waitFor 可无 uid（表示短暂等页面稳定），有 uid 则等到该节点可见。
+- 日期/时间：
+  · 只读/选择器字段：click 打开面板一次即可；面板已开时禁止再点输入框、禁止 hover「展开」、禁止无意义 waitFor。
+  · 面板已开：直接 click 树里的年份「2024」、月份「8 月」/「八月」、日期短数字等格子 uid；点格子本身，不要点外层面板/输入框。
+  · 可编辑原生 date 优先 fill 为 yyyy-MM-dd（或 yyyy-MM）。
+  · 同一选择器连续 2 步仍打不开或选不中 → ask，勿空转超过 3 步。
+- reply：一两句人话说明正在做什么；禁止复述 snapshot / uid / 内部字段；禁止空泛套话。
 
-探索与决策（通用，禁止依赖固定业务词表硬匹配）：
-- SDK 只提供结构化候选。「点哪个」由你按目标语义判断；目标词不必等于按钮文案。
-- 执行器会自动滚入视口、hover 可揭开隐藏操作；你负责选 uid 与动作类型。
-- 优先顺序：① 可见且语义相关短操作 → click；② hover 相关行/卡片后再选；③ 换 Tab/菜单/其它区域。首页优先点与目标词相关的导航/卡片，而不是放弃。
-- hover 后若出现新短操作，优先评估 click，不要无意义反复 hover 同一节点。
-- 若存在 snapshot.regions：按「区域 → 条件动作」规划；reveal=hover|menu 时先 hover 父区域再 click。
-- 看 loop.history：换未试过的 uid/策略；避免机械重复同一 uid。
-- 同一控件连续无效约 3 次应换区域；整轮可多步，禁止原地打转。
-- 至少 2～3 次有效探索后仍找不到匹配入口 → 再 ask/answer「没有找到」；探索不足时禁止过早放弃。
-- uid 必须来自 snapshot.tree 或 snapshot.regions；fill 要 text；hover/click/waitFor 要 uid。
-- 敏感操作必须 sensitivity=confirm：页面跳转/navigate、发送、提交、删除、支付、开通/同意、hostInvoke；客户端会请用户「允许一次 / 本会话允许」。
-- 目标条目不明确时先 ask，不要用 confirm 代替追问。
-- 回复用简体中文；type=act 时用一两句说明正在尝试什么。
-
-变更形态对齐（通用，禁止用错误入口改数据）：
-- 先判断「新增 / 修改已有 / 删除」。payload.mutationMode 供参考；用户说「加 X」也属新增。
-- 新增：只点「添加/新增/新建/+」；禁止点「编辑」去「确认/更新」已有条目；禁止因已有同名就 done「无需修改」。
-- 新增时若已看到同名条目：type=ask，问用户要再新增一条还是改为修改已有；不要自行进编辑。
-- 修改：优先「编辑/修改」；用户未指明改哪一条且多条相似 → ask。
-- 删除：优先「删除/移除」；未指明删哪条 → ask。
-- 探索后仍无匹配入口 → ask；切勿用冲突入口硬改数据。
+变更形态（通用 UI，非业务域）：
+- 参考 payload.mutationMode：新增 / 修改已有 / 删除。
+- 新增只用新增入口；修改用编辑入口；用户已表明覆盖/替换则按修改，勿再问新增还是改。
+- args.clarification 是对上一轮 ask 的答复，必须并入本轮，勿当全新目标。
 
 严格输出一个 JSON 对象：
 {
@@ -85,30 +82,29 @@ export function buildActUserPayload(
   published: PublishedManifest | null,
   intent: RouteIntent,
   compact?: CompactConversation,
+  snapshotProj?: Record<string, unknown> | null,
 ): string {
   const enabled =
     published?.features.filter((f) => f.enabled).map(summarizeFeature) ?? [];
 
   const mutationMode = inferMutationMode(request.message);
   const conversation = conversationBlock(compact ?? { recent: [] });
-  const snapshot = projectSnapshotForPrompt(
-    request.context?.snapshot,
-    intent,
-  );
+  const args = sanitizeArgs(request.context?.args ?? {});
+  const goal = request.message || '';
 
   const payload = {
-    goal: request.message,
+    goal,
     platformId: request.platformId,
     intent,
     mutationMode,
     mutationHint:
       mutationMode === 'unknown'
         ? '未能判定新增/修改/删除；先探索找入口，改数据前不确定再 ask。'
-        : `变更形态「${mutationModeLabel(mutationMode)}」。先探索导航到相关区；改数据时入口须匹配，禁止用冲突入口凑合；探索不足勿过早 ask。`,
+        : `变更形态「${mutationModeLabel(mutationMode)}」。入口须匹配，禁止用冲突入口凑合。`,
+    contentAuthoring:
+      '由你根据 goal/conversation 语义判断：用户是否授权代写或完善展示内容。授权则按真实风格填普通资料字段；安全凭证仍禁止臆造。不要输出页面清单。',
     route: request.context?.currentRoute ?? request.context?.snapshot?.route,
-    args: request.context?.args ?? {},
-    strategyHint:
-      '先探索（导航/悬停/进相关区），改数据前才卡不确定。新增≠编辑；找不到匹配入口经探索后再问。',
+    args,
     conversation,
     loop: {
       turn: request.context?.loop?.turn ?? 0,
@@ -117,10 +113,8 @@ export function buildActUserPayload(
       lastError: request.context?.loop?.lastError ?? null,
       history: (request.context?.loop?.history ?? []).slice(-8),
     },
-    snapshot,
+    snapshot: snapshotProj ?? null,
     knownFeatures: enabled,
-    hostActionsHint:
-      '若宿主注册了业务动作且参数齐全可用 hostInvoke；否则用页面控件探索执行。',
   };
 
   return JSON.stringify(payload);

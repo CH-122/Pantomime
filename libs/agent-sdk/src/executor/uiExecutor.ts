@@ -193,13 +193,38 @@ export class UiExecutor {
         await this.ensureRevealed(el);
         const target = resolveClickable(el);
         forceVisible(target, this.hoverStylePatches);
-        await this.cursor.moveTo(target);
-        await this.cursor.playClick();
         const before = capturePageMarker();
-        target.click();
-        // 先软清强制样式，等跳转/DOM 稳定后再 Escape，避免打断导航又留着下拉
+
+        // 面板内的年/月/日格子：只点格子本身，禁止再走「打开选择器」逻辑
+        // （否则 closest(date-picker) 会命中面板容器，变成 focus 输入框）
+        if (isInsidePickerPanel(target) || isPickerCellElement(target)) {
+          const cell = resolvePickerCellTarget(target);
+          await this.cursor.moveTo(cell);
+          await this.cursor.playClick();
+          pointerClick(cell, { focus: false });
+          this.dismissPageChrome({ hard: false });
+          await settleAfterAct(before);
+          await wait(220);
+          return;
+        }
+
+        const trigger = resolvePickerTrigger(target);
+        await this.cursor.moveTo(trigger);
+        await this.cursor.playClick();
+        const preserveOverlay = shouldPreserveOverlayAfterClick(trigger);
+        // 日期等选择器：合成 click 不会 focus，必须显式 focus input 才能弹出面板
+        activateInteractiveTarget(trigger);
+        // 先软清强制样式；日期/下拉等浮层打开后禁止 Escape/点空白硬关
         this.dismissPageChrome({ hard: false });
         await settleAfterAct(before);
+        if (
+          preserveOverlay ||
+          hasVisibleTransientOverlay() ||
+          hasVisibleDateTimePicker()
+        ) {
+          await wait(280);
+          return;
+        }
         this.dismissPageChrome({ hard: true });
         return;
       }
@@ -207,14 +232,25 @@ export class UiExecutor {
         const el = await this.requireUid(act.uid);
         await ensureInViewport(el);
         const value = act.text ?? '';
-        await this.cursor.moveTo(el);
+        const trigger = resolvePickerTrigger(el);
+        await this.cursor.moveTo(trigger);
         await this.cursor.playClick();
-        this.fillElement(el, value);
-        // 填写后不要 hard dismiss（Escape/点空白会失焦、清掉受控输入）
+        const openedPicker = this.fillElement(el, value);
+        // 填写后不要 hard dismiss；只读日期字段可能只是点开了选择器
         this.dismissPageChrome({ hard: false });
+        if (openedPicker || hasVisibleDateTimePicker()) {
+          // 打开成功算本步完成，下一轮扫面板再点日期；勿 throw 以免被当成失败重试乱点
+          await wait(320);
+          return;
+        }
         return;
       }
       case 'waitFor': {
+        // 无 uid：短暂等待页面稳定；有 uid：滚到目标表示「等到可见」
+        if (!act.uid) {
+          await new Promise((r) => setTimeout(r, 450));
+          return;
+        }
         const el = await this.requireUid(act.uid);
         await ensureInViewport(el);
         await this.cursor.moveTo(el);
@@ -278,8 +314,11 @@ export class UiExecutor {
     this.clearForcedHover();
     this.lastHoverScope = null;
     if (!hard) return;
+    // 日期/时间面板已开时：只清顶栏菜单态，禁止 Escape / 点空白（否则面板瞬间消失）
+    const pickerOpen = hasVisibleDateTimePicker();
     try {
       closeHostNavMenus();
+      if (pickerOpen) return;
       const keyOpts: KeyboardEventInit = {
         key: 'Escape',
         code: 'Escape',
@@ -402,13 +441,50 @@ export class UiExecutor {
     throw new Error(`未找到锚点：${selector}`);
   }
 
-  private fillElement(el: HTMLElement, value: string) {
+  /**
+   * @returns true 表示未写入值、仅打开了选择器（只读等），调用方应提示下一步点格子
+   */
+  private fillElement(el: HTMLElement, value: string): boolean {
     const control = resolveFillableControl(el);
 
     if (control) {
       control.focus();
       if (control instanceof HTMLSelectElement) {
         control.value = value;
+      } else if (
+        control instanceof HTMLInputElement ||
+        control instanceof HTMLTextAreaElement
+      ) {
+        // 只读 / 强制选择器：无法可靠 set value，改为点开面板
+        if (control.readOnly || control.getAttribute('readonly') !== null) {
+          activateInteractiveTarget(resolvePickerTrigger(control));
+          return true;
+        }
+        // 原生 date/time 也优先走选择器交互（部分浏览器/封装组件忽略程序赋值）
+        if (
+          control instanceof HTMLInputElement &&
+          /^(date|time|datetime-local|month|week)$/i.test(control.type || '')
+        ) {
+          const beforeOpen =
+            hasVisibleTransientOverlay() || hasVisibleDateTimePicker();
+          activateInteractiveTarget(resolvePickerTrigger(control));
+          // 若弹出了面板，交给后续 click 格子；否则再尝试直接赋值
+          if (
+            !beforeOpen &&
+            (hasVisibleTransientOverlay() || hasVisibleDateTimePicker())
+          ) {
+            return true;
+          }
+        }
+        const typed =
+          control instanceof HTMLInputElement
+            ? (control.getAttribute('type') || 'text').toLowerCase()
+            : 'text';
+        const normalized =
+          typed === 'date' || typed === 'month' || typed === 'week'
+            ? normalizeDateLikeValue(value, typed)
+            : value;
+        setNativeInputValue(control, normalized);
       } else {
         setNativeInputValue(control, value);
       }
@@ -422,7 +498,7 @@ export class UiExecutor {
       );
       control.dispatchEvent(new Event('input', { bubbles: true }));
       control.dispatchEvent(new Event('change', { bubbles: true }));
-      return;
+      return false;
     }
     if (el.isContentEditable) {
       el.focus();
@@ -435,10 +511,356 @@ export class UiExecutor {
           inputType: 'insertText',
         }),
       );
-      return;
+      return false;
     }
     throw new Error('目标不是可填写控件');
   }
+}
+
+/** 点击后是否应保留浮层（日期/时间/下拉），避免 Escape 立刻关掉 */
+function shouldPreserveOverlayAfterClick(target: HTMLElement): boolean {
+  if (
+    target instanceof HTMLInputElement &&
+    /^(date|time|datetime-local|month|week)$/i.test(target.type || '')
+  ) {
+    return true;
+  }
+  if (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement
+  ) {
+    return true;
+  }
+  if (target.isContentEditable) return true;
+  if (
+    target.closest(
+      '[role="combobox"], [aria-haspopup], [aria-expanded="true"], [role="spinbutton"], [class*="date"], [class*="picker"], [class*="calendar"], [class*="time-editor"]',
+    )
+  ) {
+    return true;
+  }
+  const hasPopup = (target.getAttribute('aria-haspopup') || '').toLowerCase();
+  if (hasPopup && hasPopup !== 'false') return true;
+  return false;
+}
+
+/** 页面上是否已出现可见的对话框 / 列表 / 日期时间面板 */
+function hasVisibleTransientOverlay(): boolean {
+  const nodes = document.querySelectorAll<HTMLElement>(
+    [
+      '[role="dialog"]',
+      '[aria-modal="true"]',
+      '[role="listbox"]',
+      '[role="grid"]',
+      '[role="tree"]',
+      '[role="menu"]',
+      // Element / Ant 等常见选择器浮层（无 ARIA role 时也要识别）
+      '.el-picker__popper',
+      '.el-date-picker',
+      '.el-picker-panel',
+      '.ant-picker-dropdown',
+      '[class*="picker__popper"]',
+      '[class*="datepicker"]',
+      '[class*="date-picker"]',
+      '[class*="picker-panel"]',
+      '[class*="picker-dropdown"]',
+    ].join(','),
+  );
+  for (const el of nodes) {
+    if (isEffectivelyVisibleOverlay(el)) return true;
+  }
+  // 兜底：可见的通用 popper，但排除纯 tooltip
+  for (const el of Array.from(
+    document.querySelectorAll<HTMLElement>('.el-popper, [class*="popper"]'),
+  )) {
+    if (!isEffectivelyVisibleOverlay(el)) continue;
+    const cls = el.className?.toString?.() || '';
+    if (/tooltip|popover-message|message/i.test(cls)) continue;
+    if (
+      el.querySelector(
+        'table, [role="grid"], [class*="date"], [class*="picker"], [class*="calendar"], [role="listbox"]',
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isEffectivelyVisibleOverlay(el: HTMLElement): boolean {
+  try {
+    if (el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.hasAttribute('hidden')) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (Number(style.opacity) === 0) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width >= 24 && rect.height >= 24;
+  } catch {
+    return false;
+  }
+}
+
+/** 打开中的日期/时间面板（不含触发用的 input 外壳） */
+function isInsidePickerPanel(el: HTMLElement): boolean {
+  return Boolean(
+    el.closest(
+      [
+        '.el-picker__popper',
+        '.el-picker-panel',
+        '.el-date-picker',
+        '.el-date-range-picker',
+        '.ant-picker-dropdown',
+        '[class*="picker__popper"]',
+        '[class*="picker-panel"]',
+        '[class*="picker-dropdown"]',
+        '[class*="year-table"]',
+        '[class*="month-table"]',
+        '[class*="date-table"]',
+        '[class*="time-panel"]',
+        '[class*="time-spinner"]',
+      ].join(','),
+    ),
+  );
+}
+
+function isPickerCellElement(el: HTMLElement): boolean {
+  const cls = el.className?.toString?.() || '';
+  if (
+    /(?:^|[\s_-])(?:cell|available|current|today|in-range|ant-picker-cell)(?:$|[\s_-])/i.test(
+      cls,
+    )
+  ) {
+    return true;
+  }
+  if (el.closest('[class*="year-table"], [class*="month-table"], [class*="date-table"]')) {
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'td' || tag === 'th' || tag === 'a' || tag === 'button') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 格子优先点内部可点叶子（Element 的 a.cell / Ant 的 .ant-picker-cell-inner） */
+function resolvePickerCellTarget(el: HTMLElement): HTMLElement {
+  if (
+    el.matches(
+      'a, button, [role="gridcell"], [role="option"], .cell, [class*="cell-inner"], [class*="picker-cell"]',
+    )
+  ) {
+    return el;
+  }
+  const inner = el.querySelector<HTMLElement>(
+    'a.cell, a, button, [class*="cell-inner"], .cell, div, span',
+  );
+  if (inner && isEffectivelyVisible(inner)) return inner;
+  return el;
+}
+
+/**
+ * 优先点日期/时间选择器外壳（比只点内部 input 更稳）。
+ * 注意：面板内的格子不要走这里。
+ */
+function resolvePickerTrigger(el: HTMLElement): HTMLElement {
+  if (isInsidePickerPanel(el)) return el;
+  const wrap = el.closest(
+    '[class*="date-editor"], [class*="datepicker"], [class*="picker-input"], [class*="time-picker"], [class*="time-editor"], [aria-haspopup="dialog"], [aria-haspopup="listbox"], [aria-haspopup="true"]',
+  );
+  // 输入外壳；勿把已打开的面板容器当成触发器
+  if (wrap instanceof HTMLElement && !isInsidePickerPanel(wrap)) {
+    return wrap;
+  }
+  const antOrElInput = el.closest(
+    '.el-date-editor, .ant-picker, [class*="ant-picker"]',
+  );
+  if (
+    antOrElInput instanceof HTMLElement &&
+    !isInsidePickerPanel(antOrElInput) &&
+    !/dropdown|panel|popper/i.test(antOrElInput.className?.toString?.() || '')
+  ) {
+    return antOrElInput;
+  }
+  const scope = el.parentElement ?? el;
+  const icon = scope.querySelector<HTMLElement>(
+    '[class*="suffix"], [class*="prefix"], [class*="picker-icon"], [class*="calendar"], [class*="icon-date"], [class*="icon-time"]',
+  );
+  if (icon && isEffectivelyVisible(icon)) return icon;
+  return el;
+}
+
+/**
+ * 对已知目标派发完整指针序列。
+ * 注意：合成事件不会转移焦点，需要 focus 的控件请走 activateInteractiveTarget。
+ * 不要用 elementFromPoint（那是「点空白关闭」用的，容易点偏）。
+ */
+function pointerClick(el: HTMLElement, options: { focus?: boolean } = {}) {
+  const rect = el.getBoundingClientRect();
+  const x = rect.left + Math.max(rect.width / 2, 1);
+  const y = rect.top + Math.max(rect.height / 2, 1);
+  const mouseOpts: MouseEventInit = {
+    bubbles: true,
+    cancelable: true,
+    view: window,
+    clientX: x,
+    clientY: y,
+    button: 0,
+    buttons: 1,
+  };
+  const pointerOpts: PointerEventInit = {
+    ...mouseOpts,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+  };
+  try {
+    el.dispatchEvent(new PointerEvent('pointerdown', pointerOpts));
+    el.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
+    if (options.focus !== false) {
+      tryFocusElement(el);
+    }
+    el.dispatchEvent(
+      new PointerEvent('pointerup', { ...pointerOpts, buttons: 0 }),
+    );
+    el.dispatchEvent(new MouseEvent('mouseup', { ...mouseOpts, buttons: 0 }));
+    el.dispatchEvent(new MouseEvent('click', { ...mouseOpts, buttons: 0 }));
+  } catch {
+    try {
+      el.click();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function tryFocusElement(el: HTMLElement) {
+  const target = findDatePickerInput(el) || el;
+  try {
+    target.focus({ preventScroll: true });
+  } catch {
+    try {
+      target.focus();
+    } catch {
+      /* ignore */
+    }
+  }
+  try {
+    target.dispatchEvent(new FocusEvent('focus', { bubbles: false }));
+    target.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+  } catch {
+    /* ignore */
+  }
+}
+
+function findDatePickerInput(el: HTMLElement): HTMLInputElement | null {
+  if (el instanceof HTMLInputElement && !isNonEditableGhostControl(el)) {
+    return el;
+  }
+  const scope =
+    (el.closest(
+      '[class*="date-editor"], [class*="datepicker"], [class*="date-picker"], [class*="picker-input"], [class*="ant-picker"], [class*="time-picker"], [class*="time-editor"], [class*="picker"]',
+    ) as HTMLElement | null) || el;
+  const inputs = Array.from(
+    scope.querySelectorAll<HTMLInputElement>('input:not([type="hidden"])'),
+  );
+  const usable = inputs.find((c) => !isNonEditableGhostControl(c));
+  if (usable) return usable;
+  // Element 日期框常是 readonly；ghost 判定偏严时仍要拿它来 focus
+  const readonlyInput = inputs.find(
+    (c) =>
+      !c.disabled &&
+      (c.readOnly || c.hasAttribute('readonly')) &&
+      c.tabIndex >= 0,
+  );
+  return readonlyInput ?? null;
+}
+
+function looksLikeDateTimePicker(el: HTMLElement): boolean {
+  if (findDatePickerInput(el)) {
+    const input = findDatePickerInput(el)!;
+    if (
+      /^(date|time|datetime-local|month|week)$/i.test(input.type || '') ||
+      input.readOnly ||
+      input.hasAttribute('readonly')
+    ) {
+      if (
+        input.closest(
+          '[class*="date"], [class*="picker"], [class*="calendar"], [class*="time"]',
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return Boolean(
+    el.closest(
+      '[class*="date-editor"], [class*="datepicker"], [class*="date-picker"], [class*="ant-picker"], [class*="time-picker"], [class*="time-editor"], [class*="picker__popper"]',
+    ),
+  );
+}
+
+/**
+ * 激活可交互目标：普通控件 pointerClick；日期/时间选择器额外保证 input focus。
+ * Element Plus 等组件靠 focus 打开面板，仅靠合成 click 无效。
+ * 逐步尝试，避免连点导致 toggle 又关掉。
+ */
+function activateInteractiveTarget(el: HTMLElement) {
+  const trigger = resolvePickerTrigger(el);
+  if (!looksLikeDateTimePicker(trigger) && !looksLikeDateTimePicker(el)) {
+    pointerClick(trigger);
+    return;
+  }
+
+  const input = findDatePickerInput(trigger) || findDatePickerInput(el);
+  const wrap =
+    (input?.closest(
+      '[class*="date-editor"], [class*="datepicker"], [class*="date-picker"], [class*="ant-picker"], [class*="time-picker"], [class*="picker"]',
+    ) as HTMLElement | null) || trigger;
+
+  // 1) Element Plus：mousedown + focus input
+  if (input) {
+    pointerClick(input);
+    if (hasVisibleDateTimePicker()) return;
+  }
+
+  // 2) Ant Design 等：点外壳（勿再对已打开面板 toggle）
+  if (wrap && wrap !== input) {
+    pointerClick(wrap, { focus: false });
+    if (input) tryFocusElement(input);
+    if (hasVisibleDateTimePicker()) return;
+  }
+
+  // 3) 点日历图标
+  const icon = wrap.querySelector<HTMLElement>(
+    '[class*="suffix"], [class*="prefix"], [class*="picker-icon"], [class*="calendar"], [class*="icon-date"], [class*="icon-time"]',
+  );
+  if (icon && isEffectivelyVisible(icon)) {
+    pointerClick(icon, { focus: false });
+    if (input) tryFocusElement(input);
+  }
+}
+
+/** native date/month/week 尽量写成规范值，提高 set value 成功率 */
+function normalizeDateLikeValue(
+  raw: string,
+  type: string,
+): string {
+  const t = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(t)) {
+    if (type === 'month') return t.slice(0, 7);
+    if (type === 'week') return t;
+    return t.slice(0, 10);
+  }
+  const m = t.match(
+    /^(\d{4})[./年-](\d{1,2})(?:[./月-](\d{1,2}))?/,
+  );
+  if (!m) return t;
+  const y = m[1];
+  const mo = m[2].padStart(2, '0');
+  const d = (m[3] || '1').padStart(2, '0');
+  if (type === 'month') return `${y}-${mo}`;
+  return `${y}-${mo}-${d}`;
 }
 
 /** 优先可编辑、可见的 input/textarea；跳过测高用只读幽灵框 */
@@ -661,13 +1083,15 @@ function closeHostNavMenus() {
       stripOpenMenuClasses(node);
     }
   }
-  // teleport 到 body 的浮层：leave + 通知内部关闭（不强制 display:none，以免弄坏宿主状态）
+  // teleport 到 body 的菜单浮层：leave + Escape。
+  // 切勿对日期/时间 picker 发 Escape（.el-picker__popper 也带 .el-popper，会把刚打开的面板关掉）
   for (const pop of Array.from(
     document.querySelectorAll<HTMLElement>(
-      '.el-popper, .el-dropdown__popper, .ant-dropdown',
+      '.el-dropdown__popper, .ant-dropdown, .el-popper, [class*="dropdown"]',
     ),
   )) {
     if (!isEffectivelyVisible(pop)) continue;
+    if (isDateTimePickerOverlay(pop)) continue;
     dispatchSyntheticLeave(pop);
     pop.dispatchEvent(
       new KeyboardEvent('keydown', {
@@ -678,6 +1102,56 @@ function closeHostNavMenus() {
       }),
     );
   }
+}
+
+/** 日期/时间选择面板（Element/Ant 等），hard dismiss 必须跳过 */
+function isDateTimePickerOverlay(el: HTMLElement): boolean {
+  const cls = el.className?.toString?.() || '';
+  if (
+    /picker__popper|datepicker|date-picker|date-editor|picker-panel|picker-dropdown|time-picker|time-panel|calendar/i.test(
+      cls,
+    )
+  ) {
+    return true;
+  }
+  if (
+    el.matches(
+      '.el-picker__popper, .el-date-picker, .el-picker-panel, .ant-picker-dropdown',
+    )
+  ) {
+    return true;
+  }
+  return Boolean(
+    el.querySelector(
+      '[class*="date-table"], [class*="month-table"], [class*="year-table"], [class*="picker-panel"], [class*="calendar"], [class*="time-spinner"]',
+    ),
+  );
+}
+
+function hasVisibleDateTimePicker(): boolean {
+  const nodes = document.querySelectorAll<HTMLElement>(
+    [
+      '.el-picker__popper',
+      '.el-date-picker',
+      '.el-picker-panel',
+      '.ant-picker-dropdown',
+      '[class*="picker__popper"]',
+      '[class*="datepicker"]',
+      '[class*="date-picker"]',
+      '[class*="picker-panel"]',
+      '[class*="picker-dropdown"]',
+    ].join(','),
+  );
+  for (const el of nodes) {
+    if (isEffectivelyVisibleOverlay(el)) return true;
+  }
+  for (const el of Array.from(
+    document.querySelectorAll<HTMLElement>('.el-popper, [class*="popper"]'),
+  )) {
+    if (!isEffectivelyVisibleOverlay(el)) continue;
+    if (isDateTimePickerOverlay(el)) return true;
+  }
+  return false;
 }
 
 function pickOutsideClickPoint(): { x: number; y: number } {

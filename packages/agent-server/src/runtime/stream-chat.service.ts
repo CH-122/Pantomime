@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import type { ChatRequest, ChatResponse } from '@pantomime/agent-protocol';
+import type { ChatRequest } from '@pantomime/agent-protocol';
 import {
   createUIMessageStream,
   generateId,
@@ -8,33 +8,26 @@ import {
 } from 'ai';
 import type { Response } from 'express';
 import { AiSdkProvider } from '../llm/ai-sdk.provider';
-import { conversationBlock } from '../llm/conversation-memory';
-import { LlmService } from '../llm/llm.service';
-import { projectSnapshotForPrompt } from '../llm/snapshot-for-prompt';
-import { ManifestService } from '../governance/manifest.service';
-import {
-  routeIntentByRules,
-  type RouteResult,
-} from './intent-router';
-import { orchestrate as orchestrateRules } from './orchestrate';
+import { ChatOrchestrator } from './chat-orchestrator.service';
 
 type StreamWriter = {
   write: (part: never) => void;
+  merge: (stream: unknown) => void;
 };
 
 /**
  * Vercel AI SDK UI Message Stream：
- * - data-status：阶段进度（避免长时间空白）
- * - text-*：流式回复
+ * - data-status：阶段进度
+ * - text-*：流式回复（问答真流式；其它路径分块推 reply）
  * - data-intent / data-decision / data-chat-response
+ * 决策语义由 ChatOrchestrator 与 /sync 共享。
  */
 @Injectable()
 export class StreamChatService {
   private readonly logger = new Logger(StreamChatService.name);
 
   constructor(
-    private readonly manifests: ManifestService,
-    private readonly llm: LlmService,
+    private readonly orchestrator: ChatOrchestrator,
     private readonly aiSdk: AiSdkProvider,
   ) {}
 
@@ -44,106 +37,46 @@ export class StreamChatService {
 
     const stream = createUIMessageStream({
       execute: async ({ writer }) => {
+        const w = writer as unknown as StreamWriter;
         const writeStatus = (phase: string, message: string) => {
-          writeData(writer, 'data-status', { phase, message, at: Date.now() });
+          writeData(w, 'data-status', { phase, message, at: Date.now() });
         };
 
-        writer.write({ type: 'start', messageId } as never);
-        // 立刻给前端反馈，再去做 DB / LLM
+        w.write({ type: 'start', messageId } as never);
         writeStatus('received', '已收到，正在准备…');
 
         try {
-          const hasSnapshot = Boolean(body.context?.snapshot);
-          const turn = body.context?.loop?.turn ?? 0;
-          const inLoop =
-            turn > 0 || (body.context?.loop?.history?.length ?? 0) > 0;
+          let streamedAnswer = false;
 
-          writeStatus('manifest', '正在加载能力配置…');
-          const published = await this.manifests.getPublished(body.platformId);
-
-          if (hasSnapshot && this.llm.isEnabled() && this.aiSdk.isConfigured()) {
-            writeStatus('intent', '正在识别意图…');
-            const routed = await this.resolveIntent(body, inLoop);
-            writeData(writer, 'data-intent', routed);
-            writeStatus(
-              'intent_done',
-              `意图：${intentLabel(routed.intent)}，继续处理…`,
-            );
-
-            if (
-              routed.intent === 'describe_page' ||
-              routed.intent === 'chat'
-            ) {
-              writeStatus('generate', '正在生成回答…');
-              const conversation = await this.llm.prepareConversation(body);
-              const snapshot = projectSnapshotForPrompt(
-                body.context?.snapshot,
-                routed.intent,
-              );
-              const system =
-                routed.intent === 'describe_page'
-                  ? '你是页面助手。根据用户问题、对话上下文与页面 a11y 快照（含 textOutline、tree）用中文回答当前页内容。要覆盖标题、正文要点、可输入与可点击，不要只列按钮。不要输出 JSON。'
-                  : '你是页面操作助手。结合对话上下文，用简短中文说明你能描述当前页并代为操作。不要输出 JSON。';
-
-              const result = streamText({
+          const result = await this.orchestrator.run(body, {
+            onPhase: writeStatus,
+            onIntent: (routed) => writeData(w, 'data-intent', routed),
+            streamAnswer: async ({ system, prompt, temperature }) => {
+              streamedAnswer = true;
+              const answer = streamText({
                 model: this.aiSdk.languageModel(),
                 system,
-                prompt: JSON.stringify({
-                  question: body.message,
-                  conversation: conversationBlock(conversation),
-                  snapshot,
-                }),
-                temperature: 0.3,
+                prompt,
+                temperature,
               });
-
-              writer.merge(
-                result.toUIMessageStream({
+              w.merge(
+                answer.toUIMessageStream({
                   sendStart: false,
                 }),
               );
+              return (await answer.text) || '';
+            },
+          });
 
-              const fullText = await result.text;
-              const response: ChatResponse = {
-                decision: { type: 'answer', markdown: fullText },
-                reply: fullText,
-              };
-              writeData(writer, 'data-decision', response.decision);
-              writeData(writer, 'data-chat-response', response);
-              writeStatus('done', '完成');
-              writer.write({ type: 'finish' } as never);
-              return;
-            }
-
-            writeStatus('decide', '正在规划下一步操作…');
-            const { response, intent } = await this.llm.decideAct(
-              body,
-              published,
-              routed.intent,
-            );
-            writeData(writer, 'data-intent', {
-              ...routed,
-              intent,
-              id: 'intent-final',
-            });
+          if (!streamedAnswer) {
             writeStatus('reply', '正在输出结果…');
-            await writeTextChunks(writer, textId, response.reply);
-            writeData(writer, 'data-decision', response.decision);
-            writeData(writer, 'data-chat-response', response);
-            writeStatus('done', '完成');
-            writer.write({ type: 'finish' } as never);
-            return;
+            await writeTextChunks(w, textId, result.response.reply);
           }
 
-          writeStatus('rules', '正在用本地规则处理…');
-          const rulesRoute = routeIntentByRules(body.message);
-          writeData(writer, 'data-intent', rulesRoute);
-          const response = orchestrateRules(body, published);
-          writeStatus('reply', '正在输出结果…');
-          await writeTextChunks(writer, textId, response.reply);
-          writeData(writer, 'data-decision', response.decision);
-          writeData(writer, 'data-chat-response', response);
+          writeData(w, 'data-decision', result.response.decision);
+          writeData(w, 'data-chat-response', result.response);
           writeStatus('done', '完成');
-          writer.write({ type: 'finish' } as never);
+          w.write({ type: 'finish' } as never);
         } catch (err) {
           this.logger.error(
             `流式 Chat 失败：${err instanceof Error ? err.message : String(err)}`,
@@ -152,7 +85,7 @@ export class StreamChatService {
             'error',
             err instanceof Error ? err.message : '流式对话失败',
           );
-          writer.write({
+          w.write({
             type: 'error',
             errorText: err instanceof Error ? err.message : '流式对话失败',
           } as never);
@@ -168,62 +101,11 @@ export class StreamChatService {
       headers: {
         'x-vercel-ai-ui-message-stream': 'v1',
         'cache-control': 'no-cache',
-        // 降低中间代理缓冲
         'x-accel-buffering': 'no',
       },
       keepAliveMs: 8000,
     });
   }
-
-  /**
-   * 意图：闭环中跳过；规则高置信直接用；否则再打一次 LLM。
-   * 减少不必要的串行请求，缩短空白等待。
-   */
-  private async resolveIntent(
-    body: ChatRequest,
-    inLoop: boolean,
-  ): Promise<RouteResult> {
-    if (inLoop) {
-      return {
-        intent: 'operate',
-        confidence: 1,
-        reason: '操作闭环进行中',
-        source: 'llm',
-      };
-    }
-
-    const rules = routeIntentByRules(body.message);
-    // 描述页 / 明确操作：规则够用，省一次分类 RTT
-    if (
-      rules.confidence >= 0.7 &&
-      (rules.intent === 'describe_page' ||
-        rules.intent === 'operate' ||
-        rules.intent === 'chat' ||
-        rules.intent === 'navigate')
-    ) {
-      return rules;
-    }
-
-    try {
-      return await this.llm.classifyIntent(body);
-    } catch (err) {
-      this.logger.warn(
-        `意图 LLM 失败，用规则：${err instanceof Error ? err.message : String(err)}`,
-      );
-      return rules;
-    }
-  }
-}
-
-function intentLabel(intent: string): string {
-  const map: Record<string, string> = {
-    describe_page: '查看页面',
-    operate: '页面操作',
-    navigate: '页面跳转',
-    chat: '闲聊',
-    unknown: '待确认',
-  };
-  return map[intent] || intent;
 }
 
 function writeData(

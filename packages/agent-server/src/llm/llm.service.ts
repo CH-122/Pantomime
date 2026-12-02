@@ -23,10 +23,19 @@ import {
   type RouteResult,
 } from '../runtime/intent-router';
 import { buildActSystemPrompt, buildActUserPayload } from './act-prompt';
+import { sanitizeArgs } from './args-sanitize';
 import {
   compactConversation,
+  conversationOlderFingerprint,
+  isActLoopRequest,
+  parseCachedConversationSummary,
+  serializeCachedConversationSummary,
   type CompactConversation,
 } from './conversation-memory';
+import {
+  projectSnapshotCached,
+  resolveRequestSnapshot,
+} from './snapshot-cache';
 import {
   buildEnrichResponse,
   evaluateEnrichNeed,
@@ -75,18 +84,28 @@ export class LlmService {
     return this.openai.isConfigured();
   }
 
-  /** 压缩请求里的对话短记忆（近轮原文 + 更早摘要；摘要可走 KV 缓存） */
+  /** 压缩请求里的对话短记忆（近轮原文 + 更早摘要；摘要按 older 指纹失效） */
   async prepareConversation(
     request: ChatRequest,
   ): Promise<CompactConversation> {
     const summaryKey = convSummaryKey(request.platformId, request.sessionId);
+    const expectedFp = conversationOlderFingerprint(
+      request.context?.conversation,
+    );
+
     let cachedSummary: string | null = null;
-    try {
-      cachedSummary = await this.kv.get(summaryKey);
-    } catch (err) {
-      this.logger.warn(
-        `读取对话摘要缓存失败：${err instanceof Error ? err.message : String(err)}`,
-      );
+    if (expectedFp) {
+      try {
+        const raw = await this.kv.get(summaryKey);
+        const parsed = parseCachedConversationSummary(raw);
+        if (parsed && parsed.fingerprint === expectedFp) {
+          cachedSummary = parsed.summary;
+        }
+      } catch (err) {
+        this.logger.warn(
+          `读取对话摘要缓存失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
 
     return compactConversation(request.context?.conversation, {
@@ -94,9 +113,13 @@ export class LlmService {
       summarize: this.openai.isConfigured()
         ? (olderText) => this.summarizeOlderTurns(olderText)
         : undefined,
-      onSummary: async (summary) => {
+      onSummary: async (summary, fingerprint) => {
         try {
-          await this.kv.set(summaryKey, summary, CONV_SUMMARY_TTL_SECONDS);
+          await this.kv.set(
+            summaryKey,
+            serializeCachedConversationSummary(fingerprint, summary),
+            CONV_SUMMARY_TTL_SECONDS,
+          );
         } catch (err) {
           this.logger.warn(
             `写入对话摘要缓存失败：${err instanceof Error ? err.message : String(err)}`,
@@ -163,6 +186,14 @@ export class LlmService {
     published: PublishedManifest | null,
     intent: RouteIntent,
   ): Promise<LlmDecideResult> {
+    const resolvedSnap = await resolveRequestSnapshot(this.kv, request);
+    if (resolvedSnap) {
+      request.context = {
+        ...(request.context ?? {}),
+        snapshot: resolvedSnap,
+      };
+    }
+
     const turn = request.context?.loop?.turn ?? 0;
     const overBudget = budgetExceededResponse(turn);
     if (overBudget) {
@@ -173,7 +204,7 @@ export class LlmService {
       return { intent, response: overExplore };
     }
 
-    if (!request.context?.snapshot) {
+    if (!request.context?.snapshot?.tree?.length) {
       throw new Error('LLM 决策需要 snapshot');
     }
 
@@ -187,7 +218,16 @@ export class LlmService {
       };
     }
 
-    const conversation = await this.prepareConversation(request);
+    // 闭环内以 goal+args+loop 为准，不重复塞对话
+    const conversation = isActLoopRequest(request)
+      ? { recent: [] }
+      : await this.prepareConversation(request);
+    const snapshotProj = await projectSnapshotCached(
+      this.kv,
+      request.context.snapshot,
+      intent,
+      { platformId: request.platformId, sessionId: request.sessionId },
+    );
     const result = await this.openai.chat(
       [
         { role: 'system', content: buildActSystemPrompt(intent) },
@@ -198,6 +238,7 @@ export class LlmService {
             published,
             intent,
             conversation,
+            snapshotProj,
           ),
         },
       ],
@@ -210,7 +251,28 @@ export class LlmService {
 
     const parsed = parseJsonObject(result.content);
     const finalIntent = parseRouteIntent(parsed.intent) ?? intent;
-    const normalized = normalizeDecision(parsed, request);
+    let normalized: ChatResponse;
+    try {
+      normalized = normalizeDecision(parsed, request);
+    } catch (err) {
+      if (
+        err instanceof InvalidActUidError ||
+        err instanceof RecoverableActError
+      ) {
+        this.logger.warn(
+          `决策不可执行（${err instanceof Error ? err.message : String(err)}），改为探索，避免回退规则引擎`,
+        );
+        normalized = {
+          decision: {
+            type: 'answer',
+            markdown: '本步动作无效，继续探索',
+          },
+          reply: '这一步没法直接执行，我换个方式继续。',
+        };
+      } else {
+        throw err;
+      }
+    }
     // 过早放弃且还可 enrich → 升级深扫；否则 hover/click 探索
     const enriched = maybeUpgradeGiveUpToEnrich(
       request,
@@ -231,10 +293,11 @@ export class LlmService {
         `变更形态守卫：mutationMode=${inferMutationMode(request.message)} 纠正冲突入口`,
       );
     }
-    const response = applyExploreFallback(request, finalIntent, guarded);
-    if (response !== guarded) {
+    const explored = applyExploreFallback(request, finalIntent, guarded);
+    if (explored !== guarded) {
       this.logger.log('探索兜底：将过早结论改为主动 hover/click 尝试');
     }
+    const response = scrubLeakyOperateReply(finalIntent, explored);
     return {
       intent: finalIntent,
       response: ensureActConfirmFlags(response, request),
@@ -262,6 +325,28 @@ function clamp01(n: number): number {
   return Math.min(1, Math.max(0, n));
 }
 
+/** 操作意图下若 reply 泄漏内部协议字段，换成短人话 */
+function scrubLeakyOperateReply(
+  intent: RouteIntent,
+  response: ChatResponse,
+): ChatResponse {
+  if (intent !== 'operate' && intent !== 'navigate') return response;
+  const reply = response.reply || '';
+  if (!/knownFeatures|snapshot\.tree|"uid"\s*:/i.test(reply)) {
+    return response;
+  }
+
+  let fallback = '继续处理你的目标。';
+  if (response.decision.type === 'act') {
+    fallback =
+      response.decision.act.description?.trim() ||
+      `正在执行：${response.decision.act.action}`;
+  } else if (response.decision.type === 'done') {
+    fallback = response.decision.summary?.trim() || '相关步骤已完成。';
+  }
+  return { ...response, reply: fallback };
+}
+
 function parseJsonObject(content: string): LlmDecisionJson {
   const trimmed = content.trim();
   try {
@@ -279,10 +364,10 @@ function normalizeDecision(
 ): ChatResponse {
   const type = String(raw.type || '').toLowerCase();
   const reply = String(raw.reply || '').trim();
-  const mergedArgs: Record<string, unknown> = {
+  const mergedArgs = sanitizeArgs({
     ...(request.context?.args ?? {}),
     ...(raw.args && typeof raw.args === 'object' ? raw.args : {}),
-  };
+  });
 
   if (type === 'ask') {
     const decision: RuntimeDecision = {
@@ -353,7 +438,7 @@ function normalizeDecision(
     };
   }
 
-  throw new Error(`无法识别的决策类型：${raw.type}`);
+  throw new RecoverableActError(`无法识别的决策类型：${raw.type || '(空)'}`);
 }
 
 function normalizeAct(
@@ -361,7 +446,7 @@ function normalizeAct(
   request: ChatRequest,
 ): AgentAct {
   if (!raw || typeof raw !== 'object') {
-    throw new Error('act 决策缺少 act 字段');
+    throw new RecoverableActError('act 决策缺少 act 字段');
   }
 
   const action = String(raw.action || '') as AgentAct['action'];
@@ -374,7 +459,7 @@ function normalizeAct(
     'hover',
   ]);
   if (!allowed.has(action)) {
-    throw new Error(`非法 action：${raw.action}`);
+    throw new RecoverableActError(`非法 action：${raw.action}`);
   }
 
   const sensitivity = normalizeSensitivity(raw.sensitivity);
@@ -384,31 +469,32 @@ function normalizeAct(
     sensitivity,
   };
 
-  if (raw.uid) act.uid = String(raw.uid);
+  if (raw.uid) act.uid = normalizeUid(raw.uid);
   if (raw.text !== undefined) act.text = String(raw.text);
   if (raw.route) act.route = String(raw.route);
   if (raw.hostAction) act.hostAction = String(raw.hostAction);
   if (raw.args && typeof raw.args === 'object') {
-    act.args = raw.args as Record<string, unknown>;
+    act.args = sanitizeArgs(raw.args);
+    if (typeof act.args.parentUid === 'string') {
+      act.args.parentUid = normalizeUid(act.args.parentUid);
+    }
   }
 
+  // waitFor：uid 可选；无 uid 表示短暂等待页面稳定（勿因此整单失败）
   if (
-    (action === 'click' ||
-      action === 'fill' ||
-      action === 'waitFor' ||
-      action === 'hover') &&
+    (action === 'click' || action === 'fill' || action === 'hover') &&
     !act.uid
   ) {
-    throw new Error(`${action} 缺少 uid`);
+    throw new RecoverableActError(`${action} 缺少 uid`);
   }
   if (action === 'fill' && (act.text === undefined || act.text === '')) {
-    throw new Error('fill 缺少 text');
+    throw new RecoverableActError('fill 缺少 text');
   }
   if (action === 'navigate' && !act.route) {
-    throw new Error('navigate 缺少 route');
+    throw new RecoverableActError('navigate 缺少 route');
   }
   if (action === 'hostInvoke' && !act.hostAction) {
-    throw new Error('hostInvoke 缺少 hostAction');
+    throw new RecoverableActError('hostInvoke 缺少 hostAction');
   }
 
   if (act.uid) {
@@ -418,14 +504,14 @@ function normalizeAct(
       r.uid,
       ...r.actions.map((a) => a.uid),
     ]);
-    const inTree = tree.some((n) => n.uid === act.uid);
-    const inRegions = regionUids.includes(act.uid);
-    if (!inTree && !inRegions) {
-      throw new Error(`uid 不在当前 snapshot：${act.uid}`);
+    const resolved = resolveUidInSnapshot(act.uid, tree, regionUids);
+    if (!resolved) {
+      throw new InvalidActUidError(act.uid);
     }
+    act.uid = resolved;
     const node = tree.find((n) => n.uid === act.uid);
     if (node?.states?.includes('disabled')) {
-      throw new Error(`目标节点 disabled：${act.uid}`);
+      throw new InvalidActUidError(act.uid, 'disabled');
     }
     // 深扫动作：自动带上 parentUid，便于客户端先揭开父卡片
     const parentFromTree = node?.parentUid;
@@ -446,7 +532,56 @@ function normalizeSensitivity(value: unknown): Sensitivity {
   return 'none';
 }
 
-/** 服务端兜底抬升：跳转/发送/删除/支付等，不依赖模型自觉标 confirm */
+/** 树文本用 #uid 标注；模型常把 # 一并填进 JSON，校验前剥掉 */
+function normalizeUid(value: unknown): string {
+  return String(value ?? '')
+    .trim()
+    .replace(/^#+/, '');
+}
+
+/** 模型输出的单步不可直接执行，应探索续跑，勿整单回退规则引擎 */
+class RecoverableActError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RecoverableActError';
+  }
+}
+
+class InvalidActUidError extends Error {
+  readonly uid: string;
+
+  constructor(uid: string, reason: 'missing' | 'disabled' = 'missing') {
+    super(
+      reason === 'disabled'
+        ? `目标节点 disabled：${uid}`
+        : `uid 不在当前 snapshot：${uid}`,
+    );
+    this.name = 'InvalidActUidError';
+    this.uid = uid;
+  }
+}
+
+function resolveUidInSnapshot(
+  uid: string,
+  tree: { uid: string }[],
+  regionUids: string[],
+): string | null {
+  if (tree.some((n) => n.uid === uid) || regionUids.includes(uid)) {
+    return uid;
+  }
+  const lower = uid.toLowerCase();
+  const hit = tree.find((n) => n.uid.toLowerCase() === lower);
+  if (hit) return hit.uid;
+  const regionHit = regionUids.find((u) => u.toLowerCase() === lower);
+  return regionHit ?? null;
+}
+
+/**
+ * 敏感度权威判定（可抬升也可压回）：
+ * - navigate / hostInvoke、删除/支付/发送提交、真外链换页 → confirm
+ * - 页内探索（进菜单、开编辑、点 Tab、「打开/进入」卡片）→ none，避免步步弹窗
+ * - 模型误标的 exploration confirm 会被压回 none
+ */
 function elevateActSensitivity(
   act: AgentAct,
   request: ChatRequest,
@@ -454,6 +589,15 @@ function elevateActSensitivity(
   if (act.sensitivity === 'forbid') return 'forbid';
   if (act.action === 'navigate' || act.action === 'hostInvoke') {
     return 'confirm';
+  }
+
+  // 填写 / 悬停 / 等待：不弹确认
+  if (
+    act.action === 'fill' ||
+    act.action === 'hover' ||
+    act.action === 'waitFor'
+  ) {
+    return 'none';
   }
 
   const name = resolveControlName(request, act.uid);
@@ -465,19 +609,24 @@ function elevateActSensitivity(
   ].join(' ');
 
   if (
-    /发送|提交|删除|移除|支付|付款|退款|充值|下单|开通|同意|确认下单|submit|send|delete|remove|pay|purchase|checkout/i.test(
+    /发送|提交|删除|移除|支付|付款|退款|充值|下单|开通|同意|签约|授权|确认下单|确认提交|确认发送|submit|send|delete|remove|pay|purchase|checkout/i.test(
       blob,
     )
   ) {
     return 'confirm';
   }
+
+  // 仅真换页/外链；不含页内打开编辑区、进模块等探索点击
   if (
     act.action === 'click' &&
-    /跳转|打开|进入|前往|新(窗口|标签|页面)/i.test(blob)
+    /跳转到|打开页面|打开链接|新(窗口|标签|页面)|外链|navigate|open\s+url/i.test(
+      blob,
+    )
   ) {
     return 'confirm';
   }
-  return act.sensitivity ?? 'none';
+
+  return 'none';
 }
 
 function resolveControlName(

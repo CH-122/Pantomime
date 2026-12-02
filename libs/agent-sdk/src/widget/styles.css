@@ -125,9 +125,19 @@
   color: var(--aw-ink);
 }
 
-.agent-widget__messages {
+.agent-widget__messages-wrap {
+  position: relative;
   flex: 1 1 auto;
   min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--aw-msgs);
+}
+
+.agent-widget__messages {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
   padding: 14px 16px;
   display: flex;
@@ -135,6 +145,47 @@
   gap: 10px;
   margin: 0;
   background: var(--aw-msgs);
+  /* 跟随底部时避免浏览器滚动锚定抢滚动条 */
+  overflow-anchor: none;
+}
+
+.agent-widget__jump-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  z-index: 3;
+  width: 34px;
+  height: 34px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--aw-line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--aw-ink);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  transition: background 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
+}
+
+.agent-widget__jump-bottom:hover {
+  background: var(--aw-accent-soft);
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.18);
+}
+
+.agent-widget__jump-bottom:focus-visible {
+  outline: 2px solid var(--aw-accent);
+  outline-offset: 2px;
+}
+
+.agent-widget__jump-bottom-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .agent-widget__turn {

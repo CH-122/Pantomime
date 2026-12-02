@@ -16,7 +16,10 @@ import type {
   LoopCheckpoint,
 } from '@pantomime/agent-protocol';
 import type { Response } from 'express';
-import { ManifestService } from '../governance/manifest.service';
+import {
+  CheckpointValidationError,
+  sanitizeCheckpoint,
+} from './checkpoint-validate';
 import { RuntimeService } from './runtime.service';
 import { SessionCheckpointService } from './session-checkpoint.service';
 import { StreamChatService } from './stream-chat.service';
@@ -25,7 +28,6 @@ import { StreamChatService } from './stream-chat.service';
 @Controller('v1')
 export class RuntimeController {
   constructor(
-    private readonly manifests: ManifestService,
     private readonly runtime: RuntimeService,
     private readonly streamChat: StreamChatService,
     private readonly checkpoints: SessionCheckpointService,
@@ -47,41 +49,29 @@ export class RuntimeController {
     await this.streamChat.pipeChat(body, res);
   }
 
-  /** 兼容旧客户端 / 冒烟：一次性 JSON */
+  /** 兼容旧客户端 / 冒烟：一次性 JSON（语义与 /chat 共享编排） */
   @Post('chat/sync')
   async chatSync(@Body() body: ChatRequest): Promise<ChatResponse> {
-    const published = await this.manifests.getPublished(body.platformId);
-    return this.runtime.chat(body, published);
+    return this.runtime.chat(body);
   }
 
   /** 跨页/跨域闭环存档 */
   @Put('sessions/:sessionId/checkpoint')
   async putCheckpoint(
     @Param('sessionId') sessionId: string,
-    @Body() body: LoopCheckpoint,
+    @Body() body: unknown,
   ): Promise<LoopCheckpoint> {
-    if (!body || body.v !== 1) {
-      throw new BadRequestException('invalid checkpoint');
+    let sanitized: LoopCheckpoint;
+    try {
+      sanitized = sanitizeCheckpoint(sessionId, body);
+    } catch (err) {
+      const msg =
+        err instanceof CheckpointValidationError
+          ? err.message
+          : 'invalid checkpoint';
+      throw new BadRequestException(msg);
     }
-    if (!body.platformId || typeof body.platformId !== 'string') {
-      throw new BadRequestException('platformId required');
-    }
-    if (body.status !== 'running' && body.status !== 'idle') {
-      throw new BadRequestException('status must be running|idle');
-    }
-    // running 必须有目标；idle（终止/新对话）允许空 goal
-    if (body.status === 'running') {
-      if (!body.goal || typeof body.goal !== 'string' || !body.goal.trim()) {
-        throw new BadRequestException('goal required');
-      }
-    } else if (body.goal != null && typeof body.goal !== 'string') {
-      throw new BadRequestException('goal must be string');
-    }
-    return this.checkpoints.put(sessionId, {
-      ...body,
-      goal: typeof body.goal === 'string' ? body.goal : '',
-      sessionId,
-    });
+    return this.checkpoints.put(sessionId, sanitized);
   }
 
   @Get('sessions/:sessionId/checkpoint')

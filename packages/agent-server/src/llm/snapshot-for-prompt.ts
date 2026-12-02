@@ -1,32 +1,34 @@
-import type { A11yNode, PageSnapshot } from '@pantomime/agent-protocol';
+import type { A11yNode, PageRegion, PageSnapshot } from '@pantomime/agent-protocol';
 import type { RouteIntent } from '../runtime/intent-router';
 
 export type SnapshotPromptIntent = RouteIntent | 'intent_classify';
 
+/**
+ * 进模型的 a11y 树为缩进文本（非 JSON 嵌套数组）。
+ * 例：
+ *   button "提交" #u1 clk
+ *     textbox "关键词" #u2 val=hello
+ * 缩进 2 空格 = 父子；#uid 供 act；clk/hov 等为紧凑标记。
+ */
+export const SNAPSHOT_TREE_FORMAT =
+  'indent2 role "name" #uid [clk|hov|val=|st=|cat=|lv=]';
+
 interface ProjectOptions {
-  maxTree?: number;
-  maxOutline?: number;
-  maxNameLen?: number;
-  charBudget?: number;
-  preferActions?: boolean;
+  maxTree: number;
+  maxOutline: number;
+  maxNameLen: number;
+  charBudget: number;
+  dropContentFirst: boolean;
+  includeRegions: boolean;
 }
 
-interface CompactNode {
-  uid: string;
-  role: string;
-  name: string;
-  value?: string;
-  states?: A11yNode['states'];
-  category?: string;
-  level?: number;
-  clickable?: boolean;
-  hiddenUntilHover?: boolean;
-  parentUid?: string;
+interface BuildNode {
+  node: A11yNode;
+  children: BuildNode[];
 }
 
 /**
- * 按意图把 PageSnapshot 投影成进模型的瘦身结构。
- * 线协议仍可带完整树；这里只控制 prompt token。
+ * 按意图投影快照：结构用可解析缩进字符串，体积优于 JSON 嵌套数组。
  */
 export function projectSnapshotForPrompt(
   snapshot: PageSnapshot | undefined,
@@ -35,157 +37,328 @@ export function projectSnapshotForPrompt(
   if (!snapshot) return null;
 
   const opts = optionsForIntent(intent);
-  const textOutline = (snapshot.textOutline ?? [])
-    .slice(0, opts.maxOutline)
-    .map((line) => clip(line, opts.maxNameLen));
-
-  const tree = selectNodes(snapshot.tree ?? [], opts).map((n) =>
-    compactNode(n, opts.maxNameLen),
+  const nodes = selectNodesPreserveOrder(
+    snapshot.tree ?? [],
+    opts.maxTree,
+    opts.dropContentFirst,
   );
+  let nameLen = opts.maxNameLen;
+  let outlineMax = opts.maxOutline;
+  let forest = buildForest(nodes);
 
-  const projected: Record<string, unknown> = {
-    route: snapshot.route,
-    title: snapshot.title,
-    truncated: snapshot.truncated,
-    textOutline: textOutline.length ? textOutline : undefined,
-    tree,
-  };
+  let projected = buildProjected(
+    snapshot,
+    forest,
+    nameLen,
+    outlineMax,
+    opts,
+  );
+  let size = jsonSize(projected);
 
-  if (snapshot.focusUid) projected.focusUid = snapshot.focusUid;
-
-  if (
-    (intent === 'operate' || intent === 'navigate') &&
-    snapshot.regions?.length
-  ) {
-    projected.regions = snapshot.regions.slice(0, 24).map((r) => ({
-      uid: r.uid,
-      name: clip(r.name, opts.maxNameLen),
-      kind: r.kind,
-      actions: r.actions.slice(0, 12).map((a) => ({
-        uid: a.uid,
-        name: clip(a.name, opts.maxNameLen),
-        reveal: a.reveal,
-        parentUid: a.parentUid,
-      })),
-    }));
+  while (size > opts.charBudget && nameLen > 40) {
+    nameLen = Math.max(40, Math.floor(nameLen * 0.75));
+    projected = buildProjected(snapshot, forest, nameLen, outlineMax, opts);
+    size = jsonSize(projected);
+  }
+  while (size > opts.charBudget && outlineMax > 0) {
+    outlineMax = Math.max(0, outlineMax - 8);
+    projected = buildProjected(snapshot, forest, nameLen, outlineMax, opts);
+    size = jsonSize(projected);
   }
 
-  return fitSnapshotBudget(projected, opts.charBudget);
+  while (size > opts.charBudget) {
+    const before = countBuildNodes(forest);
+    forest = pruneBuildForest(forest, opts.dropContentFirst);
+    const after = countBuildNodes(forest);
+    projected = buildProjected(snapshot, forest, nameLen, outlineMax, opts);
+    size = jsonSize(projected);
+    if (after >= before || after <= 24) break;
+  }
+
+  return projected;
 }
 
-/** 意图分类用的超轻预览（兼容旧 intent payload 形状） */
+/** 意图分类用的超轻预览 */
 export function projectSnapshotIntentPreview(
   snapshot: PageSnapshot | undefined,
 ): Record<string, unknown> {
-  const projected = projectSnapshotForPrompt(snapshot, 'intent_classify');
-  if (!projected) {
+  if (!snapshot) {
     return {
       textOutlinePreview: null,
       actionNamesPreview: [],
     };
   }
-  const tree = (projected.tree as CompactNode[] | undefined) ?? [];
+  const opts = optionsForIntent('intent_classify');
+  const nodes = selectNodesPreserveOrder(
+    snapshot.tree ?? [],
+    opts.maxTree,
+    opts.dropContentFirst,
+  );
+  const forest = buildForest(nodes);
+  const names: string[] = [];
+  walkBuild(forest, (n) => {
+    if (names.length >= 16) return;
+    if (isActionLike(n.node)) {
+      const label = (n.node.name || '').trim();
+      if (label) names.push(clip(label, opts.maxNameLen));
+    }
+  });
   return {
-    textOutlinePreview: projected.textOutline ?? null,
-    actionNamesPreview: tree
-      .filter(
-        (n) =>
-          n.category === 'action' ||
-          n.clickable ||
-          n.role === 'tab' ||
-          n.role === 'menuitem' ||
-          n.role === 'link' ||
-          n.role === 'button',
-      )
-      .slice(0, 16)
-      .map((n) => n.name),
+    textOutlinePreview: (snapshot.textOutline ?? []).slice(0, opts.maxOutline),
+    actionNamesPreview: names,
   };
 }
 
-function optionsForIntent(intent: SnapshotPromptIntent): Required<ProjectOptions> {
+function optionsForIntent(intent: SnapshotPromptIntent): ProjectOptions {
   switch (intent) {
     case 'intent_classify':
       return {
-        maxTree: 24,
-        maxOutline: 8,
-        maxNameLen: 60,
-        charBudget: 1200,
-        preferActions: true,
+        maxTree: 48,
+        maxOutline: 12,
+        maxNameLen: 48,
+        charBudget: 1800,
+        dropContentFirst: true,
+        includeRegions: false,
       };
     case 'chat':
       return {
-        maxTree: 20,
-        maxOutline: 10,
-        maxNameLen: 60,
-        charBudget: 1500,
-        preferActions: true,
+        maxTree: 64,
+        maxOutline: 16,
+        maxNameLen: 64,
+        charBudget: 2500,
+        dropContentFirst: true,
+        includeRegions: false,
       };
     case 'describe_page':
       return {
-        maxTree: 80,
-        maxOutline: 40,
-        maxNameLen: 80,
-        charBudget: 5000,
-        preferActions: false,
+        maxTree: 240,
+        maxOutline: 50,
+        maxNameLen: 120,
+        charBudget: 14000,
+        dropContentFirst: false,
+        includeRegions: true,
       };
     case 'operate':
     case 'navigate':
       return {
-        maxTree: 100,
-        maxOutline: 24,
-        maxNameLen: 80,
-        charBudget: 6000,
-        preferActions: true,
+        maxTree: 240,
+        maxOutline: 50,
+        maxNameLen: 120,
+        charBudget: 14000,
+        dropContentFirst: true,
+        includeRegions: true,
       };
     default:
       return {
-        maxTree: 60,
-        maxOutline: 16,
-        maxNameLen: 80,
-        charBudget: 4000,
-        preferActions: true,
+        maxTree: 160,
+        maxOutline: 32,
+        maxNameLen: 100,
+        charBudget: 10000,
+        dropContentFirst: true,
+        includeRegions: true,
       };
   }
 }
 
-function selectNodes(
-  tree: A11yNode[],
-  opts: Required<ProjectOptions>,
-): A11yNode[] {
-  if (tree.length <= opts.maxTree) {
-    return opts.preferActions ? sortForActions(tree).slice(0, opts.maxTree) : tree;
+function buildProjected(
+  snapshot: PageSnapshot,
+  forest: BuildNode[],
+  nameLen: number,
+  outlineMax: number,
+  opts: ProjectOptions,
+): Record<string, unknown> {
+  const outline = (snapshot.textOutline ?? [])
+    .slice(0, outlineMax)
+    .map((line) => clip(line, nameLen));
+
+  const treeText = formatForest(forest, nameLen);
+  const projected: Record<string, unknown> = {
+    route: snapshot.route,
+    title: snapshot.title ? clip(snapshot.title, nameLen) : undefined,
+    trunc: snapshot.truncated ? 1 : undefined,
+    focus: snapshot.focusUid || undefined,
+    outline: outline.length ? outline.join('\n') : undefined,
+    treeFmt: SNAPSHOT_TREE_FORMAT,
+    tree: treeText || undefined,
+  };
+
+  if (opts.includeRegions && snapshot.regions?.length) {
+    const regionsText = formatRegions(snapshot.regions, nameLen);
+    if (regionsText) projected.regions = regionsText;
   }
 
-  if (!opts.preferActions) {
-    // describe：正文/结构优先，仍保留一部分可点
-    const content = tree.filter(
-      (n) => n.category === 'content' || n.category === 'structure' || n.role === 'heading',
-    );
-    const actions = sortForActions(
-      tree.filter(
-        (n) =>
-          n.category === 'action' ||
-          n.clickable ||
-          n.role === 'textbox' ||
-          n.role === 'combobox',
-      ),
-    );
-    const picked: A11yNode[] = [];
-    const seen = new Set<string>();
-    for (const n of [...content, ...actions, ...tree]) {
-      if (seen.has(n.uid)) continue;
-      seen.add(n.uid);
-      picked.push(n);
-      if (picked.length >= opts.maxTree) break;
+  return stripUndefined(projected);
+}
+
+function formatForest(forest: BuildNode[], nameLen: number): string {
+  const lines: string[] = [];
+  function walk(nodes: BuildNode[], depth: number) {
+    for (const n of nodes) {
+      lines.push(formatNodeLine(n.node, nameLen, depth));
+      if (n.children.length) walk(n.children, depth + 1);
     }
-    return picked;
+  }
+  walk(forest, 0);
+  return lines.join('\n');
+}
+
+function formatNodeLine(
+  n: A11yNode,
+  nameLen: number,
+  depth: number,
+): string {
+  const indent = '  '.repeat(depth);
+  const role = n.role || 'generic';
+  const name = clip((n.name || '').replace(/"/g, "'"), nameLen);
+  const parts: string[] = [`${indent}${role}`];
+  if (name) parts.push(`"${name}"`);
+  parts.push(`#${n.uid}`);
+  if (n.clickable) parts.push('clk');
+  if (n.hiddenUntilHover) parts.push('hov');
+  if (n.value) parts.push(`val=${clip(n.value.replace(/\s+/g, ' '), nameLen)}`);
+  if (n.states?.length) parts.push(`st=${n.states.join(',')}`);
+  if (n.category) parts.push(`cat=${n.category}`);
+  if (n.level != null) parts.push(`lv=${n.level}`);
+  return parts.join(' ');
+}
+
+function formatRegions(regions: PageRegion[], nameLen: number): string {
+  const lines: string[] = [];
+  for (const r of regions.slice(0, 40)) {
+    lines.push(
+      `region ${r.kind || 'section'} "${clip(r.name, nameLen)}" #${r.uid}`,
+    );
+    for (const a of r.actions.slice(0, 20)) {
+      const bits = [
+        '  act',
+        `"${clip(a.name.replace(/"/g, "'"), nameLen)}"`,
+        `#${a.uid}`,
+      ];
+      if (a.reveal) bits.push(`reveal=${a.reveal}`);
+      bits.push(`parent=#${a.parentUid}`);
+      lines.push(bits.join(' '));
+    }
+  }
+  return lines.join('\n');
+}
+
+function selectNodesPreserveOrder(
+  tree: A11yNode[],
+  maxTree: number,
+  dropContentFirst: boolean,
+): A11yNode[] {
+  if (tree.length <= maxTree) return tree;
+
+  const keep = new Set<string>();
+  if (dropContentFirst) {
+    for (const n of tree) {
+      if (isActionLike(n)) keep.add(n.uid);
+    }
+    for (const n of tree) {
+      if (keep.size >= maxTree) break;
+      keep.add(n.uid);
+    }
+  } else {
+    for (const n of tree) {
+      if (
+        n.category === 'content' ||
+        n.category === 'structure' ||
+        n.role === 'heading' ||
+        isActionLike(n)
+      ) {
+        keep.add(n.uid);
+      }
+    }
+    for (const n of tree) {
+      if (keep.size >= maxTree) break;
+      keep.add(n.uid);
+    }
   }
 
-  // operate/navigate：可点/输入优先，再补少量正文线索
-  const ranked = sortForActions(tree);
-  const actionsFirst = ranked.filter(
-    (n) =>
-      n.category === 'action' ||
+  const ordered = tree.filter((n) => keep.has(n.uid));
+  return ordered.length <= maxTree ? ordered : ordered.slice(0, maxTree);
+}
+
+function buildForest(nodes: A11yNode[]): BuildNode[] {
+  const byUid = new Map<string, BuildNode>();
+  for (const n of nodes) {
+    byUid.set(n.uid, { node: n, children: [] });
+  }
+
+  const roots: BuildNode[] = [];
+  const stack: BuildNode[] = [];
+  const attached = new Set<string>();
+
+  for (const n of nodes) {
+    const cur = byUid.get(n.uid)!;
+    const depth = n.depth ?? 0;
+
+    if (n.parentUid && byUid.has(n.parentUid) && n.parentUid !== n.uid) {
+      byUid.get(n.parentUid)!.children.push(cur);
+      attached.add(n.uid);
+      while (stack.length && (stack[stack.length - 1]!.node.depth ?? 0) >= depth) {
+        stack.pop();
+      }
+      stack.push(cur);
+      continue;
+    }
+
+    while (stack.length && (stack[stack.length - 1]!.node.depth ?? 0) >= depth) {
+      stack.pop();
+    }
+    if (stack.length) {
+      stack[stack.length - 1]!.children.push(cur);
+    } else {
+      roots.push(cur);
+    }
+    attached.add(n.uid);
+    stack.push(cur);
+  }
+
+  for (const n of nodes) {
+    if (!attached.has(n.uid)) {
+      roots.push(byUid.get(n.uid)!);
+    }
+  }
+
+  return roots;
+}
+
+function pruneBuildForest(
+  nodes: BuildNode[],
+  dropContentFirst: boolean,
+): BuildNode[] {
+  const out: BuildNode[] = [];
+  for (const n of nodes) {
+    const children = pruneBuildForest(n.children, dropContentFirst);
+    const keepSelf =
+      !dropContentFirst ||
+      isActionLike(n.node) ||
+      n.node.category === 'structure' ||
+      n.node.role === 'heading' ||
+      n.node.role === 'dialog' ||
+      n.node.role === 'navigation' ||
+      n.node.role === 'main' ||
+      n.node.role === 'region' ||
+      children.length > 0;
+
+    if (
+      dropContentFirst &&
+      n.node.category === 'content' &&
+      !isActionLike(n.node) &&
+      children.length === 0
+    ) {
+      continue;
+    }
+    if (!keepSelf) continue;
+    out.push({ node: n.node, children });
+  }
+  return out;
+}
+
+function isActionLike(n: A11yNode): boolean {
+  return Boolean(
+    n.category === 'action' ||
       n.clickable ||
       n.hiddenUntilHover ||
       n.role === 'textbox' ||
@@ -198,100 +371,34 @@ function selectNodes(
       n.role === 'button' ||
       n.role === 'link',
   );
-  const filler = ranked.filter((n) => !actionsFirst.includes(n));
-  const actionBudget = Math.min(opts.maxTree, Math.max(60, Math.floor(opts.maxTree * 0.75)));
-  const picked = [
-    ...actionsFirst.slice(0, actionBudget),
-    ...filler.slice(0, opts.maxTree - Math.min(actionsFirst.length, actionBudget)),
-  ];
-  return picked.slice(0, opts.maxTree);
 }
 
-function sortForActions(tree: A11yNode[]): A11yNode[] {
-  return [...tree].sort((a, b) => hintRank(a) - hintRank(b));
+function countBuildNodes(nodes: BuildNode[]): number {
+  let n = 0;
+  walkBuild(nodes, () => {
+    n += 1;
+  });
+  return n;
 }
 
-function hintRank(n: A11yNode): number {
-  const label = (n.name || '').split('｜')[0]?.trim() || '';
-  const shortVisible =
-    !n.hiddenUntilHover &&
-    label.length > 0 &&
-    label.length <= 8 &&
-    (n.clickable || n.category === 'action');
-  if (shortVisible) return 0;
-  if (n.role === 'textbox' || n.role === 'combobox') return 1;
-  if (n.hiddenUntilHover) return 3;
-  if (n.clickable || n.category === 'action') return 2;
-  return 4;
+function walkBuild(
+  nodes: BuildNode[],
+  visit: (n: BuildNode) => void,
+): void {
+  for (const n of nodes) {
+    visit(n);
+    walkBuild(n.children, visit);
+  }
 }
 
-function compactNode(n: A11yNode, maxNameLen: number): CompactNode {
-  const node: CompactNode = {
-    uid: n.uid,
-    role: n.role,
-    name: clip(n.name || '', maxNameLen),
-  };
-  if (n.value) node.value = clip(n.value, maxNameLen);
-  if (n.states?.length) node.states = n.states;
-  if (n.category) node.category = n.category;
-  if (n.level != null) node.level = n.level;
-  if (n.clickable) node.clickable = true;
-  if (n.hiddenUntilHover) node.hiddenUntilHover = true;
-  if (n.parentUid) node.parentUid = n.parentUid;
-  return node;
-}
-
-function fitSnapshotBudget(
-  projected: Record<string, unknown>,
-  charBudget: number,
+function stripUndefined(
+  obj: Record<string, unknown>,
 ): Record<string, unknown> {
-  let current = projected;
-  let size = jsonSize(current);
-  if (size <= charBudget) return current;
-
-  // 1) 砍 outline
-  const outline = [...((current.textOutline as string[]) ?? [])];
-  while (size > charBudget && outline.length > 4) {
-    outline.pop();
-    current = { ...current, textOutline: outline.length ? outline : undefined };
-    size = jsonSize(current);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) out[k] = v;
   }
-
-  // 2) 砍 content 节点，尽量留 action/input
-  let tree = [...((current.tree as CompactNode[]) ?? [])];
-  while (size > charBudget && tree.length > 24) {
-    const idx = tree.findIndex(
-      (n) =>
-        !(
-          n.category === 'action' ||
-          n.clickable ||
-          n.role === 'textbox' ||
-          n.role === 'combobox' ||
-          n.role === 'button' ||
-          n.role === 'link' ||
-          n.role === 'tab' ||
-          n.role === 'menuitem'
-        ),
-    );
-    if (idx < 0) break;
-    tree.splice(idx, 1);
-    current = { ...current, tree };
-    size = jsonSize(current);
-  }
-
-  // 3) 硬裁 tree
-  while (size > charBudget && tree.length > 16) {
-    tree = tree.slice(0, tree.length - 8);
-    current = { ...current, tree };
-    size = jsonSize(current);
-  }
-
-  if (size > charBudget && current.regions) {
-    const { regions: _drop, ...rest } = current;
-    current = rest;
-  }
-
-  return current;
+  return out;
 }
 
 function jsonSize(value: unknown): number {

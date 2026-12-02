@@ -34,6 +34,23 @@ const INTERACTIVE_SELECTOR = [
   '[role="option"]',
   '[role="switch"]',
   '[role="radio"]',
+  '[role="spinbutton"]',
+  // 日期/时间面板：格子必须进交互扫描，否则只能填只读框却选不了天
+  '[role="gridcell"]',
+  '[role="grid"] [role="gridcell"]',
+  '[role="listbox"] [role="option"]',
+  // Element / Ant 日期面板常见格子（无 ARIA role）
+  '.el-year-table td',
+  '.el-month-table td',
+  '.el-date-table td.available',
+  '.el-picker-panel .cell',
+  '.el-year-table .cell',
+  '.el-month-table .cell',
+  '.ant-picker-cell',
+  '[class*="year-table"] td',
+  '[class*="month-table"] td',
+  '[class*="date-table"] td.available',
+  '[class*="date-table"] td.current',
   '[contenteditable="true"]',
   // 常见 SPA 导航（Element / Ant / 自研）
   '.el-menu-item',
@@ -136,6 +153,11 @@ export function scanA11yTree(options: ScanA11yOptions = {}): PageSnapshot {
   const hoverActionEls = collectHoverOnlyActions(root, excludeSelectors);
   // 执行器刚揭开并打标的节点（不依赖文案/颜色硬匹配）
   const revealedEls = collectRevealedActions(root, excludeSelectors);
+  // 打开中的日期/时间面板格子（年/月/日），优先收录
+  const pickerCellEls = filterVisible(
+    collectPickerPanelCells(root, excludeSelectors),
+    excludeSelectors,
+  );
   // 短文案操作：常是 span/div + 颜色/pointer
   const textActionEls = filterVisible(
     collectTextActions(root, excludeSelectors),
@@ -154,6 +176,7 @@ export function scanA11yTree(options: ScanA11yOptions = {}): PageSnapshot {
   }> = [
     ...structureEls.map((el) => ({ el, prefer: 'structure' as const })),
     ...formFieldEls.map((el) => ({ el, prefer: 'action' as const })),
+    ...pickerCellEls.map((el) => ({ el, prefer: 'action' as const })),
     ...revealedEls.map((el) => ({ el, prefer: 'action' as const })),
     ...textActionEls.map((el) => ({ el, prefer: 'action' as const })),
     ...hoverActionEls.map((el) => ({
@@ -481,7 +504,9 @@ function looksClickable(el: HTMLElement): boolean {
     role === 'tab' ||
     role === 'menuitem' ||
     role === 'menuitemradio' ||
-    role === 'option'
+    role === 'option' ||
+    role === 'spinbutton' ||
+    role === 'gridcell'
   ) {
     return true;
   }
@@ -490,6 +515,9 @@ function looksClickable(el: HTMLElement): boolean {
   if (el.hasAttribute('onclick')) return true;
   const tabIndex = el.getAttribute('tabindex');
   if (tabIndex !== null && tabIndex !== '-1') return true;
+
+  // 日历网格里的日单元格（td / 短数字），即使没有 role=gridcell
+  if (isLikelyPickerCell(el)) return true;
 
   const cls = el.className?.toString?.() || '';
   if (
@@ -513,6 +541,118 @@ function looksClickable(el: HTMLElement): boolean {
     // ignore
   }
   return false;
+}
+
+/** 通用启发：表格/网格中的年/月/日或带 aria-selected 的格子 → 可选日期单元 */
+function isLikelyPickerCell(el: HTMLElement): boolean {
+  const role = (el.getAttribute('role') || '').toLowerCase();
+  if (role === 'gridcell' || role === 'option') return true;
+  if (el.getAttribute('aria-selected') != null) return true;
+
+  const inPickerTable = Boolean(
+    el.closest(
+      '[class*="year-table"], [class*="month-table"], [class*="date-table"], [class*="picker-panel"], [class*="picker__popper"], .ant-picker-dropdown, [role="grid"], [role="listbox"], [role="dialog"]',
+    ),
+  );
+  const text = (ownLeafText(el) || visibleText(el)).replace(/\s+/g, ' ').trim();
+  if (inPickerTable && isPickerCellLabel(text)) {
+    try {
+      const style = window.getComputedStyle(el);
+      if (style.pointerEvents === 'none' && el.tagName.toLowerCase() === 'td') {
+        // Element 常把事件挂在内部 a.cell，td 可能 pointer-events 特殊；仍算格子
+        return Boolean(el.querySelector('a, .cell, button, div, span'));
+      }
+      if (style.pointerEvents === 'none') return false;
+      return true;
+    } catch {
+      return true;
+    }
+  }
+
+  const tag = el.tagName.toLowerCase();
+  if ((tag === 'td' || tag === 'th') && el.closest('table') && isPickerCellLabel(text)) {
+    return true;
+  }
+  return false;
+}
+
+/** 年(2024) / 月(8月|八月) / 日(1-31) */
+function isPickerCellLabel(text: string): boolean {
+  if (!text || text.length > 12) return false;
+  if (/^\d{1,2}$/.test(text)) return true;
+  if (/^\d{4}$/.test(text)) return true;
+  if (/^\d{1,2}\s*月$/.test(text)) return true;
+  if (/^[一二三四五六七八九十]+月$/.test(text)) return true;
+  if (/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*$/i.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+/** 从打开的日期/时间面板收集可选格子，保证年/月/日进 action 快照 */
+function collectPickerPanelCells(
+  root: ParentNode,
+  excludeSelectors: string[],
+): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const seen = new Set<HTMLElement>();
+  const panels = root.querySelectorAll<HTMLElement>(
+    [
+      '.el-picker__popper',
+      '.el-picker-panel',
+      '.el-date-picker',
+      '.ant-picker-dropdown',
+      '[class*="picker__popper"]',
+      '[class*="picker-panel"]',
+      '[class*="picker-dropdown"]',
+    ].join(','),
+  );
+
+  function push(el: HTMLElement | null) {
+    if (!el || seen.has(el) || isExcluded(el, excludeSelectors)) return;
+    if (!isVisible(el)) return;
+    seen.add(el);
+    out.push(el);
+  }
+
+  for (const panel of Array.from(panels)) {
+    if (!isVisible(panel)) continue;
+    const cells = panel.querySelectorAll<HTMLElement>(
+      [
+        'td.available',
+        'td.current',
+        'td.today',
+        '.el-year-table td',
+        '.el-month-table td',
+        '.el-date-table td.available',
+        'a.cell',
+        '.cell',
+        '.ant-picker-cell:not(.ant-picker-cell-disabled)',
+        '[role="gridcell"]',
+        '[role="option"]',
+        '[class*="year-table"] td',
+        '[class*="month-table"] td',
+        '[class*="date-table"] td',
+      ].join(','),
+    );
+    for (const cell of Array.from(cells)) {
+      const text = (ownLeafText(cell) || visibleText(cell))
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!isPickerCellLabel(text) && cell.getAttribute('aria-selected') == null) {
+        continue;
+      }
+      // 优先内部 a.cell，便于点击命中 Element 监听
+      const leaf =
+        cell.matches('a, button, .cell, [class*="cell-inner"]')
+          ? cell
+          : cell.querySelector<HTMLElement>('a.cell, a, button, [class*="cell-inner"], .cell') ||
+            cell;
+      push(leaf);
+      if (out.length >= 80) return out;
+    }
+  }
+  return out;
 }
 
 /**
@@ -563,6 +703,10 @@ function inferClickRole(el: HTMLElement): A11yRole {
   if (role === 'menuitem' || role === 'menuitemradio') return 'menuitem';
   if (role === 'button') return 'button';
   if (role === 'link') return 'link';
+  if (role === 'gridcell' || role === 'option' || role === 'spinbutton') {
+    return 'button';
+  }
+  if (isLikelyPickerCell(el)) return 'button';
   const cls = el.className?.toString?.() || '';
   if (/tab/i.test(cls)) return 'tab';
   if (/menu/i.test(cls)) return 'menuitem';
@@ -1174,7 +1318,10 @@ function buildTextOutline(
 }
 
 function fingerprintOf(route: string, tree: A11yNode[]): string {
-  const raw = `${route}|${tree.map((n) => `${n.role}:${n.name}`).join(';')}`;
+  // 必须含 uid：同结构重扫会换 uid，若指纹不变会误走 snapshotReuse / 投影缓存，导致「uid 不在 snapshot」
+  const raw = `${route}|${tree
+    .map((n) => `${n.uid}:${n.role}:${n.name}`)
+    .join(';')}`;
   return simpleHash(raw);
 }
 

@@ -37,6 +37,7 @@ import {
   buildConfirmMessage,
   classifyActRisk,
   riskClassLabel,
+  riskGrantLabel,
   SessionConfirmAllowlist,
   type RiskClass,
 } from './confirmPolicy';
@@ -62,10 +63,33 @@ import {
 import './styles.css';
 
 const WELCOME_TEXT =
-  '你好。我会读取当前页控件（a11y），逐步帮你操作。试试：「帮我加入课程，班级码 123456」';
+  '你好。我会读取当前页控件（a11y），逐步帮你操作。试试：「当前页有什么」或直接说想做的事。';
 
 /** 卸载 / 新开闭环时递增，作废仍在跑的旧 runActLoop */
 let actLoopGeneration = 0;
+
+/**
+ * ask 停住后：短答复 / 选项式补充 → 续跑原 goal；长句且像新任务 → 开新闭环。
+ */
+function looksLikeAskClarification(message: string, previousGoal: string): boolean {
+  const text = message.trim();
+  if (!text || !previousGoal.trim()) return false;
+  // 明显新开任务的动词且较长时，不续跑
+  if (
+    text.length >= 24 &&
+    /^(帮我|请帮|麻烦|打开|前往|跳转|进入|去一下|另外|换个|重新)/.test(text) &&
+    !/补充|替换|生成|方向|继续|就这个|用这个|全部/.test(text)
+  ) {
+    return false;
+  }
+  // 短答复、选项、方向补充：默认视为对上一问的回答
+  if (text.length <= 48) return true;
+  if (/^(替换|新增|修改|删除|继续|取消|确定|好的|可以|全部替换)/.test(text)) {
+    return true;
+  }
+  if (/方向|生成|写成|改成|用|就/.test(text) && text.length <= 80) return true;
+  return false;
+}
 
 interface ChatMessage {
   id: string;
@@ -301,7 +325,18 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     decision: Extract<RuntimeDecision, { type: 'execute' }>;
     risk: RiskClass;
   } | null>(null);
-  const confirmAllowRef = useRef(new SessionConfirmAllowlist());
+  /** 未贴底时显示「回到底部」（豆包/DeepSeek 风格） */
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const confirmAllowRef = useRef(
+    new SessionConfirmAllowlist({
+      platformId,
+      sessionId: resolvedSessionId,
+    }),
+  );
+
+  useEffect(() => {
+    confirmAllowRef.current.rebind(resolvedSessionId);
+  }, [resolvedSessionId]);
 
   const executorRef = useRef<UiExecutor | null>(null);
   const focusFrameRef = useRef<AgentFocusFrame | null>(null);
@@ -309,6 +344,10 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
   const streamingBotIdRef = useRef<string | null>(null);
   const rootRef = useRef<HTMLElement | null>(null);
   const messagesRef = useRef<HTMLDivElement | null>(null);
+  /** 默认跟随最新消息；用户上滑后关闭，点「回到底部」或发送后重新打开 */
+  const stickToBottomRef = useRef(true);
+  /** 程序滚动时忽略 scroll 事件，避免误判为用户离开底部 */
+  const programmaticScrollRef = useRef(false);
   const chatMessagesRef = useRef<ChatMessage[]>(messages);
   const dragRef = useRef<DragSession | null>(null);
   /** FAB 用 left/top；面板在边距锚定未拖动前用 panelEdges */
@@ -521,12 +560,62 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     statusText,
   ]);
 
+  function isMessagesNearBottom(el: HTMLElement, thresholdPx = 56): boolean {
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= thresholdPx;
+  }
+
+  function scrollMessagesToBottom() {
+    const root = messagesRef.current;
+    if (!root) return;
+    programmaticScrollRef.current = true;
+    root.scrollTop = root.scrollHeight;
+    requestAnimationFrame(() => {
+      programmaticScrollRef.current = false;
+    });
+  }
+
+  function resumeStickToBottom() {
+    stickToBottomRef.current = true;
+    setShowJumpBottom(false);
+    scrollMessagesToBottom();
+  }
+
+  function syncJumpBottomFromScroll() {
+    const root = messagesRef.current;
+    if (!root) return;
+    if (programmaticScrollRef.current) return;
+    if (isMessagesNearBottom(root)) {
+      stickToBottomRef.current = true;
+      setShowJumpBottom(false);
+      return;
+    }
+    stickToBottomRef.current = false;
+    setShowJumpBottom(true);
+  }
+
+  function onMessagesScroll() {
+    syncJumpBottomFromScroll();
+  }
+
+  function onMessagesUserScrollIntent() {
+    // 滚轮/触摸一开始就打断跟随；最终是否贴底交给 scroll 事件判定
+    const root = messagesRef.current;
+    if (!root || programmaticScrollRef.current) return;
+    if (!isMessagesNearBottom(root)) {
+      stickToBottomRef.current = false;
+      setShowJumpBottom(true);
+    }
+  }
+
   useLayoutEffect(() => {
     if (!open) return;
     const root = messagesRef.current;
     if (!root) return;
-    void enhanceMermaidDiagrams(root);
-  }, [open, messages]);
+    void enhanceMermaidDiagrams(root).then(() => {
+      if (stickToBottomRef.current) scrollMessagesToBottom();
+    });
+    if (stickToBottomRef.current) scrollMessagesToBottom();
+  }, [open, messages, statusText, pendingAct, pendingExecute]);
 
   useEffect(() => {
     function onResize() {
@@ -804,6 +893,8 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     setStatusText('');
     setInput('');
     setCopiedMsgId(null);
+    stickToBottomRef.current = true;
+    setShowJumpBottom(false);
     confirmAllowRef.current.clear();
     try {
       executorRef.current?.dismissPageChrome({ hard: true });
@@ -980,6 +1071,8 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
       options.goal,
       { welcomeText: WELCOME_TEXT },
     );
+    /** 同页 fingerprint 未变时可复用服务端缓存，少传 tree */
+    let lastSnapshotFingerprint: string | undefined;
 
     function loopAlive() {
       return !loopAbortRef.current && myGen === actLoopGeneration;
@@ -1121,7 +1214,8 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           }
         }
         // hover 揭开后先扫进快照，再收起下拉，避免「正在规划」时菜单一直挂着；
-        // 下一步 click 会再次 simulateHover / ensureRevealed
+        // 下一步 click 会再次 simulateHover / ensureRevealed。
+        // dismissPageChrome 内部会在日期面板打开时自动跳过 Escape/点空白
         if (lastAct?.action === 'hover') {
           executor.dismissPageChrome({ hard: true });
         }
@@ -1147,6 +1241,21 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           return botId;
         }
 
+        const snapshotReuse = Boolean(
+          lastSnapshotFingerprint &&
+            snapshot.fingerprint === lastSnapshotFingerprint,
+        );
+        const wireSnapshot = snapshotReuse
+          ? {
+              route: snapshot.route,
+              title: snapshot.title,
+              fingerprint: snapshot.fingerprint,
+              focusUid: snapshot.focusUid,
+              truncated: snapshot.truncated,
+              tree: [],
+            }
+          : snapshot;
+
         const { decision, reply } = await postChat(
           apiBaseUrl,
           {
@@ -1156,9 +1265,11 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
             context: {
               currentRoute: snapshot.route,
               locale,
-              snapshot,
+              snapshot: wireSnapshot,
+              snapshotReuse,
               args,
-              conversation,
+              // 闭环多步以 goal+args+loop 为准，避免重复塞对话
+              conversation: turn === 0 ? conversation : undefined,
               loop: {
                 turn,
                 lastAct,
@@ -1184,6 +1295,8 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           },
         );
         streamingBotIdRef.current = null;
+        // 本轮完整扫描的 fingerprint，供下一步 snapshotReuse
+        lastSnapshotFingerprint = snapshot.fingerprint;
         // 等待模型期间若已被新页接管，立刻停手
         if (!loopAlive()) return;
 
@@ -1527,9 +1640,40 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     if (!message || busy) return;
 
     setInput('');
+    // 发送后恢复跟随底部（DeepSeek：提交恢复 tail following）
+    stickToBottomRef.current = true;
+    setShowJumpBottom(false);
     pushMessage('user', message);
     setPendingAct(null);
     setPendingExecute(null);
+
+    // ask 停住后用户短答复：续跑原目标，勿把「替换」单独当成新 goal
+    const prev = handoffRef.current;
+    if (prev?.active && prev.goal && looksLikeAskClarification(message, prev.goal)) {
+      const clarification = message;
+      const prior =
+        typeof prev.args?.clarification === 'string' &&
+        prev.args.clarification.trim()
+          ? `${String(prev.args.clarification).trim()}；${clarification}`
+          : clarification;
+      const args: Record<string, unknown> = {
+        ...(prev.args ?? {}),
+        clarification: prior,
+      };
+      const goal = `${prev.goal}\n（用户补充：${prior}）`;
+      await runActLoop({
+        goal,
+        args,
+        turn: prev.loop?.turn ?? 0,
+        history: prev.loop?.history,
+        lastAct: prev.loop?.lastAct,
+        lastOk: prev.loop?.lastOk,
+        lastError: prev.loop?.lastError,
+        enrichCount: prev.loop?.enrichCount,
+      });
+      return;
+    }
+
     // 用户新开任务：清掉旧 running
     finishHandoffIdle();
     await runActLoop({ goal: message });
@@ -1594,15 +1738,18 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
               m.role === 'activity') &&
             typeof m.text === 'string',
         )
-        .map((m) => ({
-          id: m.id || newId(),
-          role: m.role as ChatMessage['role'],
-          text: m.text,
-          tool:
+        .map((m) => {
+          const tool =
             typeof (m as { tool?: unknown }).tool === 'string'
-              ? (m as { tool: string }).tool
-              : undefined,
-        }));
+              ? String((m as { tool?: unknown }).tool)
+              : undefined;
+          return {
+            id: m.id || newId(),
+            role: m.role as ChatMessage['role'],
+            text: m.text,
+            ...(tool ? { tool } : {}),
+          };
+        });
       if (restored.length) {
         chatMessagesRef.current = restored;
         setMessages(restored);
@@ -1710,7 +1857,16 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     ),
     createElement(
       'div',
-      { className: 'agent-widget__messages', ref: messagesRef },
+      { className: 'agent-widget__messages-wrap' },
+      createElement(
+        'div',
+        {
+          className: 'agent-widget__messages',
+          ref: messagesRef,
+          onScroll: onMessagesScroll,
+          onWheel: onMessagesUserScrollIntent,
+          onTouchStart: onMessagesUserScrollIntent,
+        },
       messages.map((msg) => {
         if (msg.role === 'activity') {
           const toolKey = msg.tool || 'action';
@@ -1824,6 +1980,37 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
             statusText,
           )
         : null,
+      ),
+      showJumpBottom
+        ? createElement(
+            'button',
+            {
+              type: 'button',
+              className: 'agent-widget__jump-bottom',
+              title: '回到底部',
+              'aria-label': '回到底部',
+              onClick: resumeStickToBottom,
+            },
+            createElement(
+              'svg',
+              {
+                className: 'agent-widget__jump-bottom-icon',
+                viewBox: '0 0 16 16',
+                width: 16,
+                height: 16,
+                'aria-hidden': true,
+              },
+              createElement('path', {
+                d: 'M3.5 6.5L8 11l4.5-4.5',
+                fill: 'none',
+                stroke: 'currentColor',
+                strokeWidth: 1.5,
+                strokeLinecap: 'round',
+                strokeLinejoin: 'round',
+              }),
+            ),
+          )
+        : null,
     ),
     pendingAct
       ? createElement(
@@ -1838,7 +2025,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           createElement(
             'div',
             { className: 'agent-widget__confirm-hint' },
-            `类型：${riskClassLabel(pendingAct.risk)}。「本会话允许」后同类操作不再询问。`,
+            `类型：${riskClassLabel(pendingAct.risk)}。「本会话允许」后将放行：${riskGrantLabel(pendingAct.risk)}（跨页仍有效）。`,
           ),
           createElement(
             'div',
@@ -1875,7 +2062,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
                   setPendingAct(null);
                   pushMessage(
                     'system',
-                    `本会话已允许「${riskClassLabel(pending.risk)}」，后续同类操作将自动执行。`,
+                    `本会话已允许「${riskGrantLabel(pending.risk)}」，后续将自动执行。`,
                   );
                   void runActLoop({
                     goal: pending.goal,
@@ -1918,7 +2105,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           createElement(
             'div',
             { className: 'agent-widget__confirm-hint' },
-            `类型：${riskClassLabel(pendingExecute.risk)}。「本会话允许」后剧本执行不再询问。`,
+            `类型：${riskClassLabel(pendingExecute.risk)}。「本会话允许」后剧本执行不再询问（跨页仍有效）。`,
           ),
           createElement(
             'div',
@@ -1949,7 +2136,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
                   setPendingExecute(null);
                   pushMessage(
                     'system',
-                    `本会话已允许「${riskClassLabel(pending.risk)}」。`,
+                    `本会话已允许「${riskGrantLabel(pending.risk)}」。`,
                   );
                   void runExecute(pending.decision);
                 },

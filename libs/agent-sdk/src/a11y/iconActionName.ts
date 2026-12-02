@@ -45,6 +45,10 @@ const ICON_SHAPE_LABELS: Array<{ re: RegExp; label: string }> = [
     re: /(^|[-_\s.])(send|submit|paper[-_]?plane|el-icon-s-promotion|anticon-send|icon-send|icon-submit)([-_\s.]|$)/i,
     label: '发送',
   },
+  {
+    re: /(^|[-_\s.])(calendar|datepicker|date[-_]?picker|timepicker|el-icon-date|el-icon-time|anticon-calendar|anticon-clock|icon-calendar|icon-date|icon-time)([-_\s.]|$)/i,
+    label: '日期',
+  },
 ];
 
 /** 从元素及其图标子节点推断操作名；无则 null */

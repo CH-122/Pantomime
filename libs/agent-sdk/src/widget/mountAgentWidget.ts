@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { AgentEmbedOptions } from '@pantomime/agent-protocol';
+import { Z_WIDGET_HOST } from '../cursor/zLayers';
 import {
   AgentWidget,
   type AgentWidgetProps,
@@ -34,7 +35,7 @@ export function mountAgentWidget(
     width: '0',
     height: '0',
     overflow: 'visible',
-    zIndex: '2147483646',
+    zIndex: Z_WIDGET_HOST,
     pointerEvents: 'none',
   });
 

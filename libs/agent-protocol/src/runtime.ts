@@ -55,6 +55,11 @@ export interface ChatRequest {
     locale?: string;
     /** 当前页精简 a11y tree；有则走 v2 单步决策 */
     snapshot?: PageSnapshot;
+    /**
+     * fingerprint 与会话缓存一致时，可只带 route/title/fingerprint（tree 可空），
+     * 服务端复用上一轮完整快照。
+     */
+    snapshotReuse?: boolean;
     /** 已收集参数（跨轮保留） */
     args?: Record<string, unknown>;
     /** Observe-Act 闭环状态 */
@@ -62,6 +67,7 @@ export interface ChatRequest {
     /**
      * 本轮之前的 user/assistant 短记忆（客户端裁剪）。
      * 不含当前 message；服务端再做预算压缩。
+     * 操作闭环中（turn>0）可不传，以 loop 为准。
      */
     conversation?: ConversationTurn[];
   };

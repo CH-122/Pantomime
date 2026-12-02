@@ -46,8 +46,10 @@ export function applyExploreFallback(
     }
   } else if (type === 'done') {
     if (!looksLikeGiveUp(response.reply)) return response;
+  } else if (type === 'answer') {
+    // operate/navigate 下的 answer 多半跑偏成说明页；不靠文案关键词，直接改回探索
   } else {
-    // answer / refuse 等：仅在像放弃且还可探索时介入
+    // refuse 等：仅在像放弃且还可探索时介入
     if (!looksLikeGiveUp(response.reply || '')) return response;
   }
 
@@ -76,15 +78,15 @@ export function applyExploreFallback(
     uid: candidate.uid,
     description:
       action === 'hover'
-        ? `探索：揭开「${candidate.name}」附近操作`
-        : `探索：点击「${candidate.name}」推进目标`,
+        ? `揭开「${candidate.name}」`
+        : `打开「${candidate.name}」`,
     sensitivity: 'none',
   };
   if (candidate.parentUid) {
     act.args = { parentUid: candidate.parentUid };
   }
 
-  const verb = action === 'hover' ? '先看看' : '试着点一下';
+  const label = (candidate.name || '').trim() || '相关入口';
   return {
     decision: {
       type: 'act',
@@ -92,7 +94,10 @@ export function applyExploreFallback(
       args: request.context?.args ?? {},
       confirmRequired: false,
     },
-    reply: `我接着${verb}「${candidate.name}」，看看能不能推进你的目标。`,
+    reply:
+      action === 'hover'
+        ? `先展开「${label}」。`
+        : `接下来点击「${label}」。`,
   };
 }
 

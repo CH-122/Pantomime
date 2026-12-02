@@ -3,6 +3,8 @@
  * tip 对准目标中心；移动带残影；点击有波纹。
  */
 
+import { Z_CURSOR, Z_CURSOR_GHOST } from './zLayers';
+
 const ACCENT = '#2563eb';
 const ACCENT_LIGHT = '#38bdf8';
 const ACCENT_DEEP = '#7c3aed';
@@ -64,7 +66,7 @@ export class CursorOverlay {
       top: '0',
       width: `${CURSOR_W}px`,
       height: `${CURSOR_H}px`,
-      zIndex: '2147483646',
+      zIndex: Z_CURSOR,
       pointerEvents: 'none',
       opacity: '0',
       transform: `translate(${this.x}px, ${this.y}px)`,
@@ -243,7 +245,7 @@ export class CursorOverlay {
       opacity: '0.4',
       transform: 'scale(1)',
       transition: `opacity ${GHOST_FADE_MS}ms ease, transform ${GHOST_FADE_MS}ms ease`,
-      zIndex: '2147483645',
+      zIndex: Z_CURSOR_GHOST,
       pointerEvents: 'none',
       filter: 'saturate(1.2)',
     } as CSSStyleDeclaration);

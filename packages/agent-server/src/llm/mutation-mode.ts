@@ -15,9 +15,9 @@ export type MutationMode = 'create' | 'update' | 'delete' | 'unknown';
 /** 目标侧：表达「要新增」的通用说法（含「语言加 js」这类省略「添」的说法） */
 const GOAL_CREATE =
   /新增|添加|加上|加入|加一条|加一项|加一个|加个|加条|加点|创建|新建|增加|加\s*[A-Za-z0-9]|[\u4e00-\u9fff]加(?:\s*[A-Za-z0-9]|[\u4e00-\u9fff])|\badd\b|\bcreate\b|\binsert\b|\bnew\b/i;
-/** 目标侧：表达「改已有」 */
+/** 目标侧：表达「改已有」（含替换/完善/重写整段） */
 const GOAL_UPDATE =
-  /修改|更改|编辑|改成|改为|更新|换成|把.+改|edit|update|change|modify|rename/i;
+  /修改|更改|编辑|改成|改为|更新|换成|替换|全部替换|覆盖|重写|完善|润色|改写|把.+改|edit|update|change|modify|rename|replace/i;
 /** 目标侧：表达「删除」 */
 const GOAL_DELETE =
   /删除|移除|去掉|删掉|清除一条|delete|remove/i;

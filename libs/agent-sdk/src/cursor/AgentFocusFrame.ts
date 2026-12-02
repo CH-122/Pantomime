@@ -3,6 +3,8 @@
  * pointer-events: none，不拦截宿主点击。
  */
 
+import { Z_FOCUS_FRAME } from './zLayers';
+
 const STYLE_ATTR = 'data-agent-focus-frame-style';
 
 export class AgentFocusFrame {
@@ -60,7 +62,7 @@ function ensureStyles() {
 .agent-focus-frame {
   position: fixed;
   inset: 0;
-  z-index: 2147483645;
+  z-index: ${Z_FOCUS_FRAME};
   pointer-events: none;
   opacity: 0;
   transition: opacity 220ms ease;
