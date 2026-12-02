@@ -17,6 +17,26 @@ export type {
 } from './graph';
 
 export type {
+  KnowledgeSourceKind,
+  KnowledgeReviewStatus,
+  KnowledgePriority,
+  KnowledgeFeatureEdgeRel,
+  KnowledgeEvidence,
+  KnowledgeChunk,
+  KnowledgeDocumentMeta,
+  KnowledgeGraphFeatureNode,
+  KnowledgePageMention,
+  KnowledgeGraphEdge,
+  KnowledgeFeatureGraph,
+  PlatformKnowledgePackage,
+  KnowledgeGraphDraft,
+  KnowledgeAgentProjection,
+  KnowledgeJobType,
+  KnowledgeJobStatus,
+  KnowledgeJob,
+} from './knowledge';
+
+export type {
   A11yRole,
   A11yCategory,
   A11yNode,

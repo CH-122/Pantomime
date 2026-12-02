@@ -1,0 +1,82 @@
+-- 平台知识库（文档 / 分块 / 任务 / 草稿图 / 已发布知识包）
+-- 对应 packages/agent-server/src/knowledge/entities/*
+
+CREATE TABLE IF NOT EXISTS knowledge_documents (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "platformId"    varchar(128) NOT NULL,
+  filename        varchar(512) NOT NULL,
+  mime            varchar(128) NOT NULL,
+  "sizeBytes"     int NOT NULL,
+  "storagePath"   text NOT NULL,
+  "sourceKind"    varchar(32) NOT NULL DEFAULT 'product_doc',
+  "parseStatus"   varchar(32) NOT NULL DEFAULT 'pending',
+  "parsedText"    text NULL,
+  error           text NULL,
+  "uploadedAt"    timestamptz NOT NULL DEFAULT now(),
+  "updatedAt"     timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_documents_platform
+  ON knowledge_documents ("platformId");
+
+COMMENT ON TABLE knowledge_documents IS '知识库上传文档元数据与解析文本';
+
+CREATE TABLE IF NOT EXISTS knowledge_chunks (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "platformId"    varchar(128) NOT NULL,
+  "documentId"    uuid NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+  "headingPath"   jsonb NOT NULL DEFAULT '[]',
+  text            text NOT NULL,
+  "order"         int NOT NULL DEFAULT 0,
+  "insertedAt"    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_platform
+  ON knowledge_chunks ("platformId");
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_document
+  ON knowledge_chunks ("documentId");
+
+COMMENT ON TABLE knowledge_chunks IS '文档分块，供抽取 evidence 与未来问答';
+
+CREATE TABLE IF NOT EXISTS knowledge_jobs (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "platformId"    varchar(128) NOT NULL,
+  "documentId"    uuid NULL,
+  type            varchar(32) NOT NULL,
+  status          varchar(32) NOT NULL DEFAULT 'queued',
+  error           text NULL,
+  "createdAt"     timestamptz NOT NULL DEFAULT now(),
+  "updatedAt"     timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_jobs_platform
+  ON knowledge_jobs ("platformId");
+
+CREATE TABLE IF NOT EXISTS knowledge_graph_drafts (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "platformId"    varchar(128) NOT NULL UNIQUE,
+  graph           jsonb NOT NULL,
+  "pageMentions"  jsonb NOT NULL DEFAULT '[]',
+  "sourceDocumentIds" jsonb NOT NULL DEFAULT '[]',
+  "chunkIds"      jsonb NOT NULL DEFAULT '[]',
+  "updatedAt"     timestamptz NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE knowledge_graph_drafts IS '每平台一份可编辑知识草稿';
+
+CREATE TABLE IF NOT EXISTS knowledge_graphs_published (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "platformId"     varchar(128) NOT NULL,
+  version          varchar(64) NOT NULL,
+  "versionNumber"  int NOT NULL,
+  "publishedAt"    timestamptz NOT NULL,
+  "publishedBy"    varchar(256) NOT NULL,
+  package          jsonb NOT NULL,
+  "insertedAt"     timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT uq_knowledge_published_platform_version UNIQUE ("platformId", version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_published_platform_version_number
+  ON knowledge_graphs_published ("platformId", "versionNumber" DESC);
+
+COMMENT ON TABLE knowledge_graphs_published IS '已发布 PlatformKnowledgePackage 版本历史';

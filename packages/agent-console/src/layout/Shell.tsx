@@ -1,89 +1,169 @@
 import type { ReactNode } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import {
-  SYSTEM_SECTION_NAV,
-  type ConsoleView,
+  Breadcrumb,
+  Layout,
+  Menu,
+  Space,
+  Tag,
+  Typography,
+  theme,
+} from 'antd';
+import {
+  ApartmentOutlined,
+  ArrowLeftOutlined,
+  BookOutlined,
+  ClusterOutlined,
+  CodeOutlined,
+  DeploymentUnitOutlined,
+  FileTextOutlined,
+  PartitionOutlined,
+} from '@ant-design/icons';
+import {
+  SYSTEM_NAV_GROUPS,
+  sectionLabel,
+  systemsPath,
+  systemPath,
   type SystemSection,
 } from '../navigation';
 import type { ConnectedSystem } from '../data/mockSystems';
 
+const { Header, Sider, Content } = Layout;
+
 interface ShellProps {
-  view: ConsoleView;
   activeSystem: ConnectedSystem | null;
-  onBackToSystems: () => void;
-  onOpenSection: (section: SystemSection) => void;
+  section: SystemSection | null;
   children: ReactNode;
 }
 
-export function Shell({
-  view,
-  activeSystem,
-  onBackToSystems,
-  onOpenSection,
-  children,
-}: ShellProps) {
-  const inSystem = view.kind === 'system' && activeSystem;
+const SECTION_ICON: Record<SystemSection, ReactNode> = {
+  overview: <ApartmentOutlined />,
+  requirements: <FileTextOutlined />,
+  relations: <PartitionOutlined />,
+  graph: <ClusterOutlined />,
+  manifest: <DeploymentUnitOutlined />,
+  code: <CodeOutlined />,
+};
+
+export function Shell({ activeSystem, section, children }: ShellProps) {
+  const navigate = useNavigate();
+  const { token } = theme.useToken();
+  const inSystem = Boolean(activeSystem);
+
+  const menuItems = SYSTEM_NAV_GROUPS.map((group) => ({
+    type: 'group' as const,
+    key: group.id,
+    label: group.label,
+    children: group.items.map((item) => ({
+      key: item.id,
+      icon: SECTION_ICON[item.id],
+      label: item.label,
+      disabled: Boolean(item.soon),
+      title: item.description,
+    })),
+  }));
 
   return (
-    <div className={`console${inSystem ? ' console--with-nav' : ' console--list'}`}>
-      <header className="console-topbar">
-        <div className="console-brand">
-          <span className="console-mark" aria-hidden />
-          <div>
-            <strong>Pantomime Console</strong>
-            <span className="console-brand-sub">系统知识库</span>
-          </div>
-        </div>
-        {inSystem ? (
-          <div className="console-breadcrumb" aria-label="面包屑">
-            <button type="button" className="linkish" onClick={onBackToSystems}>
-              对接系统
-            </button>
-            <span className="console-breadcrumb-sep">/</span>
-            <span className="console-breadcrumb-current">
-              {activeSystem.name}
-              <code>{activeSystem.id}</code>
-            </span>
-          </div>
-        ) : (
-          <div className="console-top-hint">可同时对接多个系统</div>
-        )}
-      </header>
+    <Layout className="min-h-100vh">
+      <Header className="sticky top-0 z-20 flex items-center justify-between px-20px! border-b border-line backdrop-blur-12px">
+        <Link
+          to={systemsPath()}
+          className="flex items-center gap-12px text-ink no-underline"
+        >
+          <span
+            className="w-8px h-24px rounded-3px bg-gradient-to-b from-#3d7de8 to-accent"
+            aria-hidden
+          />
+          <Space direction="vertical" size={0}>
+            <Typography.Text strong className="text-16px! leading-tight">
+              Pantomime Console
+            </Typography.Text>
+            <Typography.Text type="secondary" className="text-12px!">
+              系统知识库
+            </Typography.Text>
+          </Space>
+        </Link>
 
-      <div className="console-body">
-        {inSystem ? (
-          <aside className="console-sidebar">
-            <button
-              type="button"
-              className="console-back"
-              onClick={onBackToSystems}
-            >
-              ← 全部系统
-            </button>
-            <div className="console-nav-group-label">{activeSystem.name}</div>
-            <nav className="console-nav" aria-label="系统模块">
-              {SYSTEM_SECTION_NAV.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`console-nav-item${
-                    view.kind === 'system' && view.section === item.id
-                      ? ' active'
-                      : ''
-                  }`}
-                  onClick={() => onOpenSection(item.id)}
-                >
-                  <span>{item.label}</span>
-                  {item.soon ? (
-                    <span className="console-nav-soon">即将推出</span>
-                  ) : null}
-                </button>
-              ))}
-            </nav>
-          </aside>
+        {inSystem && activeSystem ? (
+          <Breadcrumb
+            items={[
+              {
+                title: <Link to={systemsPath()}>对接系统</Link>,
+              },
+              {
+                title: (
+                  <Link to={systemPath(activeSystem.id, 'overview')}>
+                    {activeSystem.name}
+                  </Link>
+                ),
+              },
+              ...(section && section !== 'overview'
+                ? [{ title: sectionLabel(section) }]
+                : []),
+            ]}
+          />
+        ) : (
+          <Tag icon={<BookOutlined />}>URL 可分享 · 刷新保持位置</Tag>
+        )}
+      </Header>
+
+      <Layout>
+        {inSystem && activeSystem ? (
+          <Sider
+            width={240}
+            breakpoint="lg"
+            collapsedWidth={0}
+            className="border-r border-line!"
+            style={{ background: token.colorBgContainer }}
+          >
+            <div className="p-12px">
+              <Typography.Link
+                onClick={() => navigate(systemsPath())}
+                className="inline-flex items-center gap-6px mb-12px"
+              >
+                <ArrowLeftOutlined /> 全部系统
+              </Typography.Link>
+              <div
+                className="mb-12px p-12px rounded-8px"
+                style={{
+                  background: token.colorFillAlter,
+                  border: `1px solid ${token.colorBorderSecondary}`,
+                }}
+              >
+                <Typography.Text strong>{activeSystem.name}</Typography.Text>
+                <div>
+                  <Typography.Text code copyable>
+                    {activeSystem.id}
+                  </Typography.Text>
+                </div>
+                {activeSystem.baseUrl ? (
+                  <Typography.Paragraph
+                    type="secondary"
+                    ellipsis
+                    className="mb-0! mt-4px! text-12px!"
+                  >
+                    {activeSystem.baseUrl}
+                  </Typography.Paragraph>
+                ) : null}
+              </div>
+              <Menu
+                mode="inline"
+                selectedKeys={section ? [section] : []}
+                items={menuItems}
+                onClick={({ key }) => {
+                  if (!activeSystem) return;
+                  navigate(systemPath(activeSystem.id, key as SystemSection));
+                }}
+                style={{ borderInlineEnd: 0, background: 'transparent' }}
+              />
+            </div>
+          </Sider>
         ) : null}
 
-        <div className="console-main">{children}</div>
-      </div>
-    </div>
+        <Content className="p-20px md:p-24px w-full min-w-0">
+          <div className="w-full max-w-none">{children}</div>
+        </Content>
+      </Layout>
+    </Layout>
   );
 }

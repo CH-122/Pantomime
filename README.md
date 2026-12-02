@@ -210,6 +210,14 @@ resolve: {
 | `POST` | `/v1/platforms/:platformId/drafts/:draftId/publish` | 发布草稿 |
 | `POST` | `/v1/platforms/:platformId/drafts/:draftId/save-and-publish` | 保存并发布 |
 | `GET` | `/v1/platforms/:platformId/published` | 读取已发布 Manifest |
+| `POST` | `/v1/platforms/:platformId/knowledge/documents` | 上传知识文档（multipart `file`） |
+| `GET` | `/v1/platforms/:platformId/knowledge/documents` | 知识文档列表 |
+| `GET` | `/v1/platforms/:platformId/knowledge/draft` | 知识图草稿 |
+| `POST` | `/v1/platforms/:platformId/knowledge/review` | 审阅节点/边 |
+| `POST` | `/v1/platforms/:platformId/knowledge/publish` | 手动发布知识包 |
+| `GET` | `/v1/platforms/:platformId/knowledge/published` | 最新已发布知识包 |
+
+知识库表结构见 `db/init/003_knowledge.sql`（已有库需手动执行或临时 `TYPEORM_SYNC=true`）。设计见 `docs/superpowers/specs/2026-12-02-platform-knowledge-design.md`。
 
 ---
 

@@ -3,6 +3,11 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { DraftEntity } from '../governance/entities/draft.entity';
 import { PublishedManifestEntity } from '../governance/entities/published-manifest.entity';
+import { KnowledgeDocumentEntity } from '../knowledge/entities/knowledge-document.entity';
+import { KnowledgeChunkEntity } from '../knowledge/entities/knowledge-chunk.entity';
+import { KnowledgeJobEntity } from '../knowledge/entities/knowledge-job.entity';
+import { KnowledgeGraphDraftEntity } from '../knowledge/entities/knowledge-graph-draft.entity';
+import { KnowledgePublishedEntity } from '../knowledge/entities/knowledge-published.entity';
 
 /**
  * TypeORM + PostgreSQL。
@@ -25,7 +30,15 @@ import { PublishedManifestEntity } from '../governance/entities/published-manife
         return {
           type: 'postgres' as const,
           url,
-          entities: [DraftEntity, PublishedManifestEntity],
+          entities: [
+            DraftEntity,
+            PublishedManifestEntity,
+            KnowledgeDocumentEntity,
+            KnowledgeChunkEntity,
+            KnowledgeJobEntity,
+            KnowledgeGraphDraftEntity,
+            KnowledgePublishedEntity,
+          ],
           synchronize: syncFlag === 'true' || syncFlag === '1',
         };
       },

@@ -1,0 +1,48 @@
+import {
+  Column,
+  Entity,
+  Index,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+} from 'typeorm';
+import type { KnowledgeDocumentMeta } from '@pantomime/agent-protocol';
+
+@Entity({ name: 'knowledge_documents' })
+@Index(['platformId'])
+export class KnowledgeDocumentEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id!: string;
+
+  @Column({ type: 'varchar', length: 128 })
+  platformId!: string;
+
+  @Column({ type: 'varchar', length: 512 })
+  filename!: string;
+
+  @Column({ type: 'varchar', length: 128 })
+  mime!: string;
+
+  @Column({ type: 'int' })
+  sizeBytes!: number;
+
+  @Column({ type: 'text' })
+  storagePath!: string;
+
+  @Column({ type: 'varchar', length: 32, default: 'product_doc' })
+  sourceKind!: KnowledgeDocumentMeta['sourceKind'];
+
+  @Column({ type: 'varchar', length: 32, default: 'pending' })
+  parseStatus!: KnowledgeDocumentMeta['parseStatus'];
+
+  @Column({ type: 'text', nullable: true })
+  parsedText!: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  error!: string | null;
+
+  @Column({ type: 'timestamptz', default: () => 'now()' })
+  uploadedAt!: Date;
+
+  @UpdateDateColumn({ type: 'timestamptz' })
+  updatedAt!: Date;
+}

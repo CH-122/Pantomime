@@ -21,7 +21,10 @@ export interface UIGraph {
   fingerprint?: string;
 }
 
-/** 知识图谱模型预留；本期不落库、不实现查询 */
+/**
+ * UI / 对齐层图模型（二期 route inventory + grounding）。
+ * 业务文档知识包见 `knowledge.ts` 的 PlatformKnowledgePackage。
+ */
 export interface PlatformKG {
   platformId: string;
   version: string;
@@ -39,6 +42,12 @@ export interface PlatformKG {
   edges: Array<{
     from: string;
     to: string;
-    rel: 'has_control' | 'implements' | 'step_uses' | 'navigates_to';
+    rel:
+      | 'has_control'
+      | 'implements'
+      | 'step_uses'
+      | 'navigates_to'
+      | 'entry'
+      | 'verified_as';
   }>;
 }

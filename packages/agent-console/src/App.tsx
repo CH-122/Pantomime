@@ -1,8 +1,11 @@
-import { useState } from 'react';
-import type { ConnectedSystem } from './data/mockSystems';
+import { Link, Navigate, Route, Routes, useParams } from 'react-router-dom';
 import { SystemProvider, useSystemContext } from './context/SystemContext';
 import { Shell } from './layout/Shell';
-import type { ConsoleView, SystemSection } from './navigation';
+import {
+  isSystemSection,
+  systemsPath,
+  type SystemSection,
+} from './navigation';
 import { SystemsPage } from './pages/SystemsPage';
 import { SystemOverviewPage } from './pages/SystemOverviewPage';
 import { RequirementsPage } from './pages/RequirementsPage';
@@ -11,73 +14,87 @@ import { RelationsPage } from './pages/RelationsPage';
 import { GraphPage } from './pages/GraphPage';
 import { ManifestPage } from './pages/ManifestPage';
 
-function renderSystemSection(
-  section: SystemSection,
-  system: ConnectedSystem,
-  onOpenSection: (section: SystemSection) => void,
-) {
-  switch (section) {
-    case 'overview':
-      return (
-        <SystemOverviewPage system={system} onOpenSection={onOpenSection} />
-      );
-    case 'requirements':
-      return <RequirementsPage system={system} />;
-    case 'code':
-      return <CodePage system={system} />;
-    case 'relations':
-      return <RelationsPage system={system} />;
-    case 'graph':
-      return <GraphPage system={system} />;
-    case 'manifest':
-      return <ManifestPage system={system} />;
-  }
-}
-
-function ConsoleApp() {
+function SystemSectionPage() {
+  const { systemId = '', section = 'overview' } = useParams();
   const { getSystem } = useSystemContext();
-  const [view, setView] = useState<ConsoleView>({ kind: 'systems' });
+  const system = getSystem(systemId);
 
-  const activeSystem =
-    view.kind === 'system' ? getSystem(view.systemId) ?? null : null;
-
-  function openSystem(systemId: string) {
-    setView({ kind: 'system', systemId, section: 'overview' });
+  if (!system) {
+    return (
+      <Shell activeSystem={null} section={null}>
+        <div className="w-full">
+          <h1 className="text-24px font-600 m-0 mb-8px">未找到系统</h1>
+          <p className="text-muted">
+            没有 id 为 <code>{systemId}</code> 的对接系统。
+          </p>
+          <Link to={systemsPath()}>返回系统列表</Link>
+        </div>
+      </Shell>
+    );
   }
 
-  function backToSystems() {
-    setView({ kind: 'systems' });
+  if (!isSystemSection(section)) {
+    return <Navigate to={`/systems/${encodeURIComponent(systemId)}/overview`} replace />;
   }
 
-  function openSection(section: SystemSection) {
-    if (view.kind !== 'system') return;
-    setView({ kind: 'system', systemId: view.systemId, section });
-  }
+  const activeSection = section as SystemSection;
 
-  let page = <SystemsPage onOpenSystem={openSystem} />;
-  if (view.kind === 'system') {
-    const system = getSystem(view.systemId);
-    if (system) {
-      page = renderSystemSection(view.section, system, openSection);
-    }
+  let page;
+  switch (activeSection) {
+    case 'overview':
+      page = <SystemOverviewPage system={system} />;
+      break;
+    case 'requirements':
+      page = <RequirementsPage system={system} />;
+      break;
+    case 'code':
+      page = <CodePage system={system} />;
+      break;
+    case 'relations':
+      page = <RelationsPage system={system} />;
+      break;
+    case 'graph':
+      page = <GraphPage system={system} />;
+      break;
+    case 'manifest':
+      page = <ManifestPage system={system} />;
+      break;
   }
 
   return (
-    <Shell
-      view={view}
-      activeSystem={activeSystem}
-      onBackToSystems={backToSystems}
-      onOpenSection={openSection}
-    >
+    <Shell activeSystem={system} section={activeSection}>
       {page}
     </Shell>
+  );
+}
+
+function SystemsListRoute() {
+  return (
+    <Shell activeSystem={null} section={null}>
+      <SystemsPage />
+    </Shell>
+  );
+}
+
+function ConsoleRoutes() {
+  return (
+    <Routes>
+      <Route path="/" element={<SystemsListRoute />} />
+      <Route path="/systems" element={<Navigate to="/" replace />} />
+      <Route
+        path="/systems/:systemId"
+        element={<Navigate to="overview" replace />}
+      />
+      <Route path="/systems/:systemId/:section" element={<SystemSectionPage />} />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
   );
 }
 
 export function App() {
   return (
     <SystemProvider>
-      <ConsoleApp />
+      <ConsoleRoutes />
     </SystemProvider>
   );
 }

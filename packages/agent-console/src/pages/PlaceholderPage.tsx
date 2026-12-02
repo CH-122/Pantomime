@@ -1,3 +1,4 @@
+import { Card, Tag, Typography } from 'antd';
 import type { ConnectedSystem } from '../data/mockSystems';
 
 interface PlaceholderPageProps {
@@ -7,7 +8,6 @@ interface PlaceholderPageProps {
   agentRole: string;
 }
 
-/** 某系统下未实现模块的统一占位 */
 export function PlaceholderPage({
   system,
   title,
@@ -15,19 +15,18 @@ export function PlaceholderPage({
   agentRole,
 }: PlaceholderPageProps) {
   return (
-    <div className="page-stub">
-      <h1>
-        {title}
-        <span className="badge">{system.name}</span>
-      </h1>
-      <p className="page-stub-lead">{purpose}</p>
-      <div className="page-stub-card">
-        <span className="badge">即将推出</span>
-        <p>
-          <strong>与 Agent 决策的关系：</strong>
+    <div className="w-full">
+      <Typography.Title level={3} className="mb-8px!">
+        {title} <Tag>{system.name}</Tag>
+      </Typography.Title>
+      <Typography.Paragraph type="secondary">{purpose}</Typography.Paragraph>
+      <Card>
+        <Tag color="orange">即将推出</Tag>
+        <Typography.Paragraph className="mt-12px! mb-0!">
+          <Typography.Text strong>与 Agent 决策的关系：</Typography.Text>
           {agentRole}
-        </p>
-      </div>
+        </Typography.Paragraph>
+      </Card>
     </div>
   );
 }
