@@ -9,6 +9,7 @@ import {
   type ChatOrchestrateResult,
 } from './chat-orchestrator.service';
 import type { RouteResult } from './intent-router';
+import { RuntimeTraceService } from './runtime-trace.service';
 
 /**
  * 同步 Chat：共享编排 → 一次性 JSON。
@@ -16,13 +17,19 @@ import type { RouteResult } from './intent-router';
  */
 @Injectable()
 export class RuntimeService {
-  constructor(private readonly orchestrator: ChatOrchestrator) {}
+  constructor(
+    private readonly orchestrator: ChatOrchestrator,
+    private readonly traces: RuntimeTraceService,
+  ) {}
 
   async chat(
     request: ChatRequest,
     published?: PublishedManifest | null,
   ): Promise<ChatResponse> {
-    const result = await this.orchestrator.run(request, {}, published);
+    const result = await this.traces.runWithTurn(
+      { request, channel: 'sync' },
+      () => this.orchestrator.run(request, {}, published),
+    );
     return withEngineTagOnResponse(result);
   }
 

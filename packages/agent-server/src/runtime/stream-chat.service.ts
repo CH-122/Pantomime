@@ -9,6 +9,7 @@ import {
 import type { Response } from 'express';
 import { AiSdkProvider } from '../llm/ai-sdk.provider';
 import { ChatOrchestrator } from './chat-orchestrator.service';
+import { RuntimeTraceService } from './runtime-trace.service';
 
 type StreamWriter = {
   write: (part: never) => void;
@@ -29,6 +30,7 @@ export class StreamChatService {
   constructor(
     private readonly orchestrator: ChatOrchestrator,
     private readonly aiSdk: AiSdkProvider,
+    private readonly traces: RuntimeTraceService,
   ) {}
 
   async pipeChat(body: ChatRequest, res: Response): Promise<void> {
@@ -48,25 +50,40 @@ export class StreamChatService {
         try {
           let streamedAnswer = false;
 
-          const result = await this.orchestrator.run(body, {
-            onPhase: writeStatus,
-            onIntent: (routed) => writeData(w, 'data-intent', routed),
-            streamAnswer: async ({ system, prompt, temperature }) => {
-              streamedAnswer = true;
-              const answer = streamText({
-                model: this.aiSdk.languageModel(),
-                system,
-                prompt,
-                temperature,
-              });
-              w.merge(
-                answer.toUIMessageStream({
-                  sendStart: false,
-                }),
-              );
-              return (await answer.text) || '';
-            },
-          });
+          const result = await this.traces.runWithTurn(
+            { request: body, channel: 'stream' },
+            () =>
+              this.orchestrator.run(body, {
+                onPhase: writeStatus,
+                onIntent: (routed) => writeData(w, 'data-intent', routed),
+                streamAnswer: async ({ system, prompt, temperature }) => {
+                  streamedAnswer = true;
+                  const started = Date.now();
+                  const answer = streamText({
+                    model: this.aiSdk.languageModel(),
+                    system,
+                    prompt,
+                    temperature,
+                  });
+                  w.merge(
+                    answer.toUIMessageStream({
+                      sendStart: false,
+                    }),
+                  );
+                  const text = (await answer.text) || '';
+                  await this.traces.recordLlmCall({
+                    purpose: 'answer/stream',
+                    model: this.aiSdk.getModelId(),
+                    system,
+                    prompt,
+                    response: text,
+                    temperature,
+                    durationMs: Date.now() - started,
+                  });
+                  return text;
+                },
+              }),
+          );
 
           if (!streamedAnswer) {
             writeStatus('reply', '正在输出结果…');

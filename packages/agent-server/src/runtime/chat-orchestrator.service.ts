@@ -17,7 +17,10 @@ import {
 } from '../llm/answer-prompt';
 import { isActLoopRequest } from '../llm/conversation-memory';
 import { LlmService } from '../llm/llm.service';
-import { applyMutationModeGuard } from '../llm/mutation-mode';
+import {
+  applyMutationModeGuard,
+  inferMutationMode,
+} from '../llm/mutation-mode';
 import {
   projectSnapshotCached,
   resolveRequestSnapshot,
@@ -26,6 +29,7 @@ import { KV_STORE, type KvStore } from '../kv/kv.types';
 import { routeIntentByRules, type RouteResult } from './intent-router';
 import { orchestrate as orchestrateRules } from './orchestrate';
 import { intentLabel, resolveChatIntent } from './resolve-intent';
+import { RuntimeTraceService } from './runtime-trace.service';
 
 export interface AnswerStreamParams {
   system: string;
@@ -64,6 +68,7 @@ export class ChatOrchestrator {
     private readonly knowledgePlan: KnowledgePlanService,
     private readonly llm: LlmService,
     private readonly aiSdk: AiSdkProvider,
+    private readonly traces: RuntimeTraceService,
     @Inject(KV_STORE) private readonly kv: KvStore,
   ) {}
 
@@ -77,31 +82,91 @@ export class ChatOrchestrator {
     published?: PublishedManifest | null,
   ): Promise<ChatOrchestrateResult> {
     const body = await this.hydrateSnapshot(request);
-    hooks.onPhase?.('manifest', '正在加载能力配置…');
+    await this.traces.recordSnapshotFromRequest(body);
+    const tracedHooks = this.wrapHooks(hooks);
+
+    tracedHooks.onPhase?.('manifest', '正在加载能力配置…');
     const manifest =
       published !== undefined
         ? published
         : await this.manifests.getPublished(body.platformId);
 
-    const hasSnapshot = Boolean(body.context?.snapshot?.tree?.length);
-    const canLlm = hasSnapshot && this.llm.isEnabled() && this.aiSdk.isConfigured();
+    await this.traces.recordBasis('请求与能力配置', {
+      platformId: body.platformId,
+      sessionId: body.sessionId,
+      message: body.message,
+      mutationMode: inferMutationMode(body.message || ''),
+      currentRoute:
+        body.context?.currentRoute ?? body.context?.snapshot?.route ?? null,
+      loop: body.context?.loop ?? null,
+      args: body.context?.args ?? null,
+      hasSnapshot: Boolean(body.context?.snapshot?.tree?.length),
+      manifest: manifest
+        ? {
+            version: manifest.version,
+            featureCount: manifest.features?.length ?? 0,
+            enabledFeatures: (manifest.features ?? [])
+              .filter((f) => f.enabled)
+              .map((f) => ({
+                featureId: f.featureId,
+                title: f.title,
+                description: f.description,
+              })),
+          }
+        : null,
+    });
 
+    const hasSnapshot = Boolean(body.context?.snapshot?.tree?.length);
+    const canLlm =
+      hasSnapshot && this.llm.isEnabled() && this.aiSdk.isConfigured();
+
+    let result: ChatOrchestrateResult;
     if (canLlm) {
       try {
-        return await this.runLlmPath(body, manifest, hooks);
+        result = await this.runLlmPath(body, manifest, tracedHooks);
       } catch (err) {
         this.logger.warn(
           `LLM 决策失败，回退规则引擎：${
             err instanceof Error ? err.message : String(err)
           }`,
         );
-        hooks.onPhase?.('rules', '模型暂不可用，改用本地规则…');
-        return this.runRulesPath(body, manifest, hooks, 'rules-fallback');
+        await this.traces.recordEvent('error', 'LLM 失败回退规则', {
+          message: err instanceof Error ? err.message : String(err),
+        });
+        tracedHooks.onPhase?.('rules', '模型暂不可用，改用本地规则…');
+        result = this.runRulesPath(
+          body,
+          manifest,
+          tracedHooks,
+          'rules-fallback',
+        );
       }
+    } else {
+      tracedHooks.onPhase?.('rules', '正在用本地规则处理…');
+      result = this.runRulesPath(body, manifest, tracedHooks, 'rules');
     }
 
-    hooks.onPhase?.('rules', '正在用本地规则处理…');
-    return this.runRulesPath(body, manifest, hooks, 'rules');
+    await this.traces.recordDecision(result.response, result.engine);
+    await this.traces.finishTurn({
+      engine: result.engine,
+      intent: result.routed.intent,
+      response: result.response,
+    });
+    return result;
+  }
+
+  private wrapHooks(hooks: ChatOrchestrateHooks): ChatOrchestrateHooks {
+    return {
+      ...hooks,
+      onPhase: (phase, message) => {
+        void this.traces.recordPhase(phase, message);
+        hooks.onPhase?.(phase, message);
+      },
+      onIntent: (routed) => {
+        void this.traces.recordIntent(routed);
+        hooks.onIntent?.(routed);
+      },
+    };
   }
 
   private async hydrateSnapshot(request: ChatRequest): Promise<ChatRequest> {
@@ -134,6 +199,7 @@ export class ChatOrchestrator {
       const iaNavPrior = await this.loadIaNavPrior(body, {
         allowLlmMatch: routed.intent === 'chat',
       });
+      await this.recordIaBasis(iaNavPrior, 'answer');
       const response = await this.answerQuestion(
         body,
         routed.intent,
@@ -161,6 +227,7 @@ export class ChatOrchestrator {
           : '已加载平台知识先验',
       );
     }
+    await this.recordIaBasis(iaNavPrior, 'operate');
     const { response, intent } = await this.llm.decideAct(
       body,
       published,
@@ -176,6 +243,23 @@ export class ChatOrchestrator {
       routed: finalRouted,
       engine: `llm/${intent}`,
     };
+  }
+
+  private async recordIaBasis(
+    iaNavPrior: KnowledgeAgentProjection | null,
+    path: 'answer' | 'operate',
+  ): Promise<void> {
+    await this.traces.recordBasis(
+      iaNavPrior
+        ? `IA 先验：${iaNavPrior.matchedTitle ?? iaNavPrior.matchedFeatureId}`
+        : '无 IA 先验（未发布或未匹配）',
+      {
+        path,
+        iaNavPrior,
+        dualChannel:
+          'iaNavPrior=粗导航与依据；snapshot=执行真相；冲突以 DOM 为准',
+      },
+    );
   }
 
   private async answerQuestion(
@@ -202,6 +286,7 @@ export class ChatOrchestrator {
       iaNavPrior,
     );
     const temperature = 0.3;
+    const started = Date.now();
 
     const fullText = streamAnswer
       ? await streamAnswer({ system, prompt, temperature })
@@ -215,6 +300,18 @@ export class ChatOrchestrator {
         ).text;
 
     const text = fullText || '';
+    if (!streamAnswer) {
+      await this.traces.recordLlmCall({
+        purpose: `answer/${intent}`,
+        model: this.aiSdk.getModelId(),
+        system,
+        prompt,
+        response: text,
+        temperature,
+        durationMs: Date.now() - started,
+      });
+    }
+
     return {
       decision: { type: 'answer', markdown: text },
       reply: text,
@@ -229,6 +326,15 @@ export class ChatOrchestrator {
   ): ChatOrchestrateResult {
     const rulesRoute = routeIntentByRules(body.message);
     hooks.onIntent?.(rulesRoute);
+    void this.traces.recordBasis('规则引擎决策依据', {
+      engine,
+      intent: rulesRoute,
+      mutationMode: inferMutationMode(body.message || ''),
+      hasManifest: Boolean(published),
+      enabledFeatureIds:
+        published?.features.filter((f) => f.enabled).map((f) => f.featureId) ??
+        [],
+    });
     const response = applyMutationModeGuard(
       body,
       rulesRoute.intent,
@@ -262,7 +368,14 @@ export class ChatOrchestrator {
         body.message || '',
         { allowLlmMatch: options.allowLlmMatch },
       );
-      if (!plan.matched) return null;
+      if (!plan.matched) {
+        await this.traces.recordBasis('IA 规划未匹配', {
+          warnings: plan.warnings,
+          planIntent: plan.intent,
+          knowledgeVersion: pkg.version,
+        });
+        return null;
+      }
 
       const currentRoute =
         body.context?.currentRoute ?? body.context?.snapshot?.route ?? null;

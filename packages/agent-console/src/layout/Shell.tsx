@@ -16,6 +16,7 @@ import {
   CodeOutlined,
   DeploymentUnitOutlined,
   FileTextOutlined,
+  HistoryOutlined,
   ToolOutlined,
 } from '@ant-design/icons';
 import {
@@ -40,6 +41,7 @@ const SECTION_ICON: Record<SystemSection, ReactNode> = {
   requirements: <FileTextOutlined />,
   graph: <ClusterOutlined />,
   manifest: <DeploymentUnitOutlined />,
+  traces: <HistoryOutlined />,
   advanced: <ToolOutlined />,
   code: <CodeOutlined />,
 };

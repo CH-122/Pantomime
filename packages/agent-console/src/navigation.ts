@@ -5,7 +5,8 @@ export type SystemSection =
   | 'code'
   | 'graph'
   | 'manifest'
-  | 'advanced';
+  | 'advanced'
+  | 'traces';
 
 export interface SystemSectionNav {
   id: SystemSection;
@@ -64,6 +65,11 @@ export const SYSTEM_NAV_GROUPS: SystemNavGroup[] = [
     id: 'ops',
     label: '运维',
     items: [
+      {
+        id: 'traces',
+        label: '运行日志',
+        description: 'Chat 轨迹：问题、决策依据、模型调用与快照',
+      },
       {
         id: 'advanced',
         label: '高级',

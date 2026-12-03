@@ -256,7 +256,7 @@ export class KnowledgePlanService {
         },
         { role: 'user', content: message },
       ],
-      { temperature: 0, json: true },
+      { temperature: 0, json: true, purpose: 'knowledge_plan_intent' },
     );
 
     let parsed: { intent?: string } = {};
@@ -305,7 +305,7 @@ ${preference}
           content: `用户意图：${message}\n\n候选功能：\n${catalog}`,
         },
       ],
-      { temperature: 0, json: true },
+      { temperature: 0, json: true, purpose: 'knowledge_plan_match' },
     );
 
     let parsed: { featureId?: string | null } = {};

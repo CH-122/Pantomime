@@ -55,6 +55,8 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
       OPENAI_TIMEOUT_MS: ${OPENAI_TIMEOUT_MS:-30000}
+      # Chat 运行日志落库；设 0/false 可关
+      RUNTIME_TRACE_ENABLED: ${RUNTIME_TRACE_ENABLED:-true}
       # 容器内固定走 compose 服务名 redis
       REDIS_URL: redis://redis:6379
     ports:

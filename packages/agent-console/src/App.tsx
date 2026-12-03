@@ -14,6 +14,7 @@ import { CodePage } from './pages/CodePage';
 import { GraphPage } from './pages/GraphPage';
 import { ManifestPage } from './pages/ManifestPage';
 import { AdvancedPage } from './pages/AdvancedPage';
+import { TracePage } from './pages/TracePage';
 
 function NotFoundSystem({ systemId }: { systemId: string }) {
   return (
@@ -101,6 +102,9 @@ function SystemSectionPage() {
       break;
     case 'advanced':
       page = <AdvancedPage system={system} />;
+      break;
+    case 'traces':
+      page = <TracePage system={system} />;
       break;
   }
 

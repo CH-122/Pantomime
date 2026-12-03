@@ -155,7 +155,7 @@ export class LlmService {
           content: buildIntentUserPayload(request, conversation),
         },
       ],
-      { temperature: 0, json: true },
+      { temperature: 0, json: true, purpose: 'classify_intent' },
     );
 
     const parsed = parseJsonObject(result.content) as {
@@ -245,7 +245,7 @@ export class LlmService {
           ),
         },
       ],
-      { temperature: 0.2, json: true },
+      { temperature: 0.2, json: true, purpose: `decide_act/${intent}` },
     );
 
     this.logger.log(
@@ -317,7 +317,7 @@ export class LlmService {
         },
         { role: 'user', content: olderText },
       ],
-      { temperature: 0, json: false },
+      { temperature: 0, json: false, purpose: 'summarize_conversation' },
     );
     return result.content.trim();
   }

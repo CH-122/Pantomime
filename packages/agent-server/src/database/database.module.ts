@@ -9,6 +9,8 @@ import { KnowledgeJobEntity } from '../knowledge/entities/knowledge-job.entity';
 import { KnowledgeGraphDraftEntity } from '../knowledge/entities/knowledge-graph-draft.entity';
 import { KnowledgePublishedEntity } from '../knowledge/entities/knowledge-published.entity';
 import { PlatformEntity } from '../platforms/entities/platform.entity';
+import { RuntimeChatEventEntity } from '../runtime/entities/runtime-chat-event.entity';
+import { RuntimeChatTurnEntity } from '../runtime/entities/runtime-chat-turn.entity';
 
 /**
  * TypeORM + PostgreSQL。
@@ -40,6 +42,8 @@ import { PlatformEntity } from '../platforms/entities/platform.entity';
             KnowledgeGraphDraftEntity,
             KnowledgePublishedEntity,
             PlatformEntity,
+            RuntimeChatTurnEntity,
+            RuntimeChatEventEntity,
           ],
           synchronize: syncFlag === 'true' || syncFlag === '1',
         };

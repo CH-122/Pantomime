@@ -1,5 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { getRuntimeTraceStore } from '../runtime/runtime-trace.context';
+import { RuntimeTraceService } from '../runtime/runtime-trace.service';
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -21,7 +23,10 @@ export interface OpenAiChatResult {
 export class OpenAiClient {
   private readonly logger = new Logger(OpenAiClient.name);
 
-  constructor(private readonly config: ConfigService) {}
+  constructor(
+    private readonly config: ConfigService,
+    @Optional() private readonly traces?: RuntimeTraceService,
+  ) {}
 
   isConfigured(): boolean {
     const key = this.config.get<string>('OPENAI_API_KEY')?.trim();
@@ -60,6 +65,8 @@ export class OpenAiClient {
     options?: {
       temperature?: number;
       json?: boolean;
+      /** 轨迹用途标签；默认 chat_completions */
+      purpose?: string;
     },
   ): Promise<OpenAiChatResult> {
     if (!this.isConfigured()) {
@@ -67,23 +74,74 @@ export class OpenAiClient {
     }
 
     const wantJson = options?.json !== false && this.preferJsonMode();
+    const purpose = options?.purpose ?? 'chat_completions';
+    const started = Date.now();
     try {
-      return await this.request(messages, {
+      const result = await this.request(messages, {
         temperature: options?.temperature ?? 0.2,
         json: wantJson,
       });
+      await this.traceLlm({
+        purpose,
+        messages,
+        result,
+        temperature: options?.temperature ?? 0.2,
+        json: wantJson,
+        durationMs: Date.now() - started,
+      });
+      return result;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       // 代理不支持 json_object 时自动降级再试一次
       if (wantJson && /response_format|json_object|invalid/i.test(msg)) {
         this.logger.warn(`JSON mode 不被支持，降级重试：${msg}`);
-        return this.request(messages, {
+        const result = await this.request(messages, {
           temperature: options?.temperature ?? 0.2,
           json: false,
         });
+        await this.traceLlm({
+          purpose: `${purpose}/json_fallback`,
+          messages,
+          result,
+          temperature: options?.temperature ?? 0.2,
+          json: false,
+          durationMs: Date.now() - started,
+        });
+        return result;
       }
+      await this.traceLlm({
+        purpose,
+        messages,
+        temperature: options?.temperature ?? 0.2,
+        json: wantJson,
+        durationMs: Date.now() - started,
+        error: msg,
+      });
       throw err;
     }
+  }
+
+  private async traceLlm(params: {
+    purpose: string;
+    messages: ChatMessage[];
+    result?: OpenAiChatResult;
+    temperature: number;
+    json: boolean;
+    durationMs: number;
+    error?: string;
+  }): Promise<void> {
+    if (!this.traces || !getRuntimeTraceStore()) return;
+    await this.traces.recordLlmCall({
+      purpose: params.purpose,
+      model: params.result?.model ?? this.getModel(),
+      messages: params.messages,
+      response: params.result?.content,
+      temperature: params.temperature,
+      json: params.json,
+      usage: params.result?.usage,
+      durationMs: params.durationMs,
+      error: params.error,
+    });
   }
 
   private async request(
