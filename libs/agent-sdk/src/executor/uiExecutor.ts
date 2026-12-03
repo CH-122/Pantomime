@@ -73,6 +73,11 @@ export class UiExecutor {
   ): Promise<void> {
     switch (act.action) {
       case 'navigate': {
+        // SPA：有 uid 时点入口链接（步骤语义是导航）；无 uid 再走路由推送
+        if (act.uid) {
+          await this.runAgentAct({ ...act, action: 'click' }, args);
+          return;
+        }
         const before = capturePageMarker();
         await this.navigate(act.route ?? '/');
         // 先等路由落地，再 hard 收起，避免 Escape 抢在跳转前
@@ -124,6 +129,7 @@ export class UiExecutor {
         }
 
         const trigger = resolvePickerTrigger(target);
+        const clickedInNav = isInsideHostNav(trigger);
         await this.cursor.moveTo(trigger);
         await this.cursor.playClick();
         const preserveOverlay = shouldPreserveOverlayAfterClick(trigger);
@@ -132,6 +138,13 @@ export class UiExecutor {
         // 先软清强制样式；日期/下拉/对话框等浮层打开后禁止 Escape/点空白硬关
         this.dismissPageChrome({ hard: false });
         await settleAfterAct(before);
+        // 顶栏点击后必须收导航菜单（勿被「可见 menu」误判成业务浮层而跳过）
+        if (clickedInNav) {
+          closeHostNavMenus();
+          await wait(120);
+          closeHostNavMenus();
+          return;
+        }
         // 对话框常带动画：settle 后短等再判，避免误 hard 关掉「加入课程」等弹窗
         await wait(320);
         if (
@@ -215,6 +228,10 @@ export class UiExecutor {
       this.revealedEls,
     );
     await wait(480);
+    // 页内揭开时若误带出顶栏下拉，立刻收掉
+    if (!isInsideHostNav(el)) {
+      closeHostNavMenus();
+    }
   }
 
   /**
@@ -239,13 +256,14 @@ export class UiExecutor {
     }
     this.clearForcedHover();
     this.lastHoverScope = null;
+    // 软/硬都先清顶栏误开下拉（不碰业务 dialog）
+    closeHostNavMenus();
     if (!hard) return;
-    // 日期面板 / 对话框 / 下拉已开：只清顶栏菜单态，禁止 Escape / 点空白
+    // 日期面板 / 对话框已开：禁止 Escape / 点空白
     // （否则「加入课程」等弹窗会被瞬间关掉，下一轮快照里找不到班级码输入）
     const overlayOpen =
       hasVisibleDateTimePicker() || hasVisibleTransientOverlay();
     try {
-      closeHostNavMenus();
       if (overlayOpen) return;
       // Escape：关掉宿主菜单；空白点击仅在 SDK 揭开过浮层且落点安全时执行
       const keyOpts: KeyboardEventInit = {
@@ -289,11 +307,24 @@ export class UiExecutor {
 
   /** 若目标当前不可见，先对祖先行/卡片做强制揭开 */
   private async ensureRevealed(el: HTMLElement): Promise<void> {
+    // 顶栏/导航：禁止扩大揭开范围，否则会把兄弟 hover 菜单一并强制显示且难收起
+    if (isInsideHostNav(el)) {
+      if (!isEffectivelyVisible(el)) {
+        forceVisible(el, this.hoverStylePatches);
+      }
+      return;
+    }
     if (isEffectivelyVisible(el)) {
       forceVisible(el, this.hoverStylePatches);
       // 仍揭开所在行，避免点删除前又被藏住
       const scope = resolveHoverScope(el);
-      if (scope !== el) {
+      if (
+        scope !== el &&
+        !isInsideHostNav(scope) &&
+        !isHostNavRoot(scope) &&
+        !isPageShell(scope) &&
+        !containsHostNav(scope)
+      ) {
         this.ensureHoverStylesheet();
         forceRowHoverReveal(
           scope,
@@ -325,6 +356,7 @@ export class UiExecutor {
         'agent-forced-hover',
       );
       el.removeAttribute('data-agent-forced-hover');
+      el.removeAttribute('data-agent-nav-closed');
     }
     this.hoverClassTargets = [];
     for (const el of this.revealedEls) {
@@ -496,6 +528,8 @@ function hasVisibleTransientOverlay(): boolean {
       role === 'menu' ||
       role === 'tree'
     ) {
+      // 顶栏下拉不当作「业务浮层」保留，否则会跳过 hard dismiss
+      if (isInsideHostNav(el) || isNavDropdownNearTop(el)) continue;
       if (
         !isDetachedOverlay(el) &&
         !el.closest('[role="dialog"], [aria-modal="true"]')
@@ -995,18 +1029,32 @@ function collapseExpanded(el: HTMLElement) {
   }
 }
 
-/** 清理顶栏 / 导航里展开的菜单（ARIA landmark，不绑组件库） */
+/** 清理顶栏 / 导航里展开的菜单（landmark + 几何顶栏，不绑业务文案） */
 function closeHostNavMenus() {
-  const roots = document.querySelectorAll<HTMLElement>(
+  const landmarkRoots = document.querySelectorAll<HTMLElement>(
     'header, nav, [role="banner"], [role="navigation"]',
   );
-  const scopes = roots.length > 0 ? Array.from(roots) : [document.body];
+  const scopes: HTMLElement[] = Array.from(landmarkRoots);
+  // 无 landmark 时用几何顶栏条
+  if (scopes.length === 0) {
+    for (const el of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
+      if (looksLikeTopChromeBar(el)) {
+        scopes.push(el);
+        if (scopes.length >= 4) break;
+      }
+    }
+  }
+  if (scopes.length === 0) scopes.push(document.body);
+
   for (const root of scopes) {
     dispatchSyntheticLeave(root);
-    const nodes = root.querySelectorAll<HTMLElement>('[aria-expanded="true"]');
+    clearNavOpenState(root);
+    const nodes = root.querySelectorAll<HTMLElement>(
+      '[aria-expanded="true"], [class*="hover"], [class*="open"], [class*="expand"], [data-agent-forced-hover]',
+    );
     for (const node of Array.from(nodes)) {
       dispatchLeaveChain(node);
-      collapseExpanded(node);
+      clearNavOpenState(node);
     }
   }
   // 脱离文档流的菜单浮层：leave，但跳过对话框 / 选择面板（勿 Escape 误关）
@@ -1020,6 +1068,92 @@ function closeHostNavMenus() {
     if (isDateTimePickerOverlay(pop)) continue;
     if (pop.closest('[role="dialog"], [aria-modal="true"]')) continue;
     dispatchSyntheticLeave(pop);
+    if (isInsideHostNav(pop) || isNavDropdownNearTop(pop)) {
+      clearNavOpenState(pop);
+      forceHideTopDropdown(pop);
+      const trigger = pop.parentElement;
+      if (trigger) clearNavOpenState(trigger);
+    }
+  }
+  // 无 ARIA 的顶栏下拉：按几何收起
+  for (const pop of collectGeometricTopDropdowns()) {
+    dispatchSyntheticLeave(pop);
+    clearNavOpenState(pop);
+    forceHideTopDropdown(pop);
+    let cur: HTMLElement | null = pop.parentElement;
+    for (let i = 0; i < 4 && cur; i += 1) {
+      dispatchSyntheticLeave(cur);
+      clearNavOpenState(cur);
+      cur = cur.parentElement;
+    }
+  }
+}
+
+function collectGeometricTopDropdowns(): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const vw = window.innerWidth || 1200;
+  const vh = window.innerHeight || 800;
+  for (const el of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
+    if (out.length >= 8) break;
+    if (!isEffectivelyVisible(el)) continue;
+    if (el.closest('[role="dialog"], [aria-modal="true"]')) continue;
+    if (isDateTimePickerOverlay(el)) continue;
+    try {
+      const rect = el.getBoundingClientRect();
+      if (rect.top < 36 || rect.top > 110) continue;
+      if (rect.height < 140 || rect.height > vh * 0.85) continue;
+      if (rect.width < 180 || rect.width > Math.min(640, vw * 0.55)) continue;
+      const style = window.getComputedStyle(el);
+      const detached =
+        style.position === 'absolute' ||
+        style.position === 'fixed' ||
+        isDetachedOverlay(el);
+      if (!detached) continue;
+      const items = el.querySelectorAll('a, [role="menuitem"], li, button');
+      if (items.length < 4) continue;
+      out.push(el);
+    } catch {
+      /* ignore */
+    }
+  }
+  return out;
+}
+
+/** 强制藏起误开的顶栏下拉（agent 标记，可被 clearForcedHover 清掉） */
+function forceHideTopDropdown(el: HTMLElement) {
+  if (el.getAttribute('data-agent-nav-closed') === '1') return;
+  el.setAttribute('data-agent-nav-closed', '1');
+  el.style.setProperty('display', 'none', 'important');
+  el.style.setProperty('visibility', 'hidden', 'important');
+  el.style.setProperty('pointer-events', 'none', 'important');
+}
+
+/** 通用导航打开态 class（结构态；不碰 active，以免清掉当前页高亮） */
+function clearNavOpenState(el: HTMLElement) {
+  el.classList.remove(
+    'is-hover',
+    'hover',
+    'is-hovered',
+    'hovering',
+    'is-open',
+    'open',
+    'opened',
+    'show',
+    'expanded',
+    'is-expanded',
+    'agent-forced-hover',
+  );
+  el.removeAttribute('data-agent-forced-hover');
+  el.removeAttribute('data-agent-revealed');
+  collapseExpanded(el);
+}
+
+function isNavDropdownNearTop(el: HTMLElement): boolean {
+  try {
+    const rect = el.getBoundingClientRect();
+    return rect.top >= 0 && rect.top <= 120 && rect.height >= 80;
+  } catch {
+    return false;
   }
 }
 
@@ -1205,21 +1339,111 @@ function resolveHoverScope(el: HTMLElement): HTMLElement {
   let cur: HTMLElement | null = el;
   for (let i = 0; i < 10 && cur; i += 1) {
     if (cur === document.body || cur === document.documentElement) break;
+    // 爬到顶栏/导航即停：其下常有大量兄弟隐藏菜单，不能当揭开作用域
+    if (isHostNavRoot(cur)) break;
     chain.push(cur);
+    if (isInsideHostNav(cur) && cur !== el) break;
     cur = cur.parentElement;
   }
 
   // 1) 祖先中「子树里已有隐藏操作」的最近节点（覆盖兄弟隐藏槽）
   for (const node of chain) {
+    if (isHostNavRoot(node) || isPageShell(node)) continue;
+    if (isInsideHostNav(node) && node !== el) continue;
+    // 祖先若包住顶栏：其隐藏菜单会被误当成「行内 latent」，禁止当揭开作用域
+    if (containsHostNav(node) && !isInsideHostNav(el)) continue;
     if (hasLatentOperationArea(node)) return node;
   }
 
   // 2) 行/块形态：取尽量外层，避免停在仅含标题的内层
   let fallback: HTMLElement | null = null;
   for (const node of chain) {
+    if (isHostNavRoot(node) || isPageShell(node)) continue;
+    if (containsHostNav(node) && !isInsideHostNav(el)) continue;
     if (looksLikeRowContainer(node)) fallback = node;
   }
   return fallback ?? el;
+}
+
+/** header/nav landmark 根 */
+function isHostNavRoot(el: HTMLElement): boolean {
+  if (/^(HEADER|NAV)$/i.test(el.tagName)) return true;
+  const role = (el.getAttribute('role') || '').toLowerCase();
+  return role === 'banner' || role === 'navigation';
+}
+
+/** 目标是否落在顶栏/导航内（landmark 或几何顶栏条） */
+function isInsideHostNav(el: HTMLElement): boolean {
+  if (el.closest('header, nav, [role="banner"], [role="navigation"]')) {
+    return true;
+  }
+  return Boolean(findTopChromeAncestor(el));
+}
+
+/** 向上找贴顶宽条 / fixed|sticky 顶栏（很多站不用 header/nav 标签） */
+function findTopChromeAncestor(el: HTMLElement): HTMLElement | null {
+  let cur: HTMLElement | null = el;
+  for (let i = 0; i < 14 && cur && cur !== document.body; i += 1) {
+    if (isHostNavRoot(cur) || looksLikeTopChromeBar(cur)) return cur;
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+function looksLikeTopChromeBar(el: HTMLElement): boolean {
+  try {
+    const rect = el.getBoundingClientRect();
+    const style = window.getComputedStyle(el);
+    const vw = window.innerWidth || 1200;
+    if (rect.width < vw * 0.45) return false;
+    if (rect.height < 32 || rect.height > 140) return false;
+    if (rect.top > 16) return false;
+    if (
+      style.position === 'fixed' ||
+      style.position === 'sticky' ||
+      rect.top <= 4
+    ) {
+      return true;
+    }
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
+
+/** 整页壳（#app 等）：一揭开就会误伤顶栏 */
+function isPageShell(el: HTMLElement): boolean {
+  try {
+    const rect = el.getBoundingClientRect();
+    const vh = window.innerHeight || 800;
+    const vw = window.innerWidth || 1200;
+    return rect.width >= vw * 0.85 && rect.height >= vh * 0.5;
+  } catch {
+    return false;
+  }
+}
+
+/** 子树是否包含顶栏/导航（页壳祖先常命中） */
+function containsHostNav(el: HTMLElement): boolean {
+  if (isHostNavRoot(el) || isInsideHostNav(el) || isPageShell(el)) return true;
+  if (el.querySelector('header, nav, [role="banner"], [role="navigation"]')) {
+    return true;
+  }
+  // 几何：子树里有 fixed/sticky 顶栏
+  const positioned = el.querySelectorAll<HTMLElement>('*');
+  let seen = 0;
+  for (const node of positioned) {
+    if (seen >= 60) break;
+    try {
+      const pos = window.getComputedStyle(node).position;
+      if (pos !== 'fixed' && pos !== 'sticky') continue;
+      seen += 1;
+      if (looksLikeTopChromeBar(node)) return true;
+    } catch {
+      /* ignore */
+    }
+  }
+  return false;
 }
 
 function looksLikeRowContainer(el: HTMLElement): boolean {
@@ -1239,6 +1463,8 @@ function looksLikeRowContainer(el: HTMLElement): boolean {
  */
 function hasLatentOperationArea(el: HTMLElement): boolean {
   for (const node of Array.from(el.querySelectorAll<HTMLElement>('*'))) {
+    // 顶栏隐藏菜单不算页内 latent（否则会揭开整站导航下拉）
+    if (isInsideHostNav(node)) continue;
     if (isEffectivelyVisible(node)) continue;
 
     if (
@@ -1282,17 +1508,23 @@ function forceRowHoverReveal(
   classTargets: HTMLElement[],
   revealedEls: HTMLElement[],
 ) {
-  markHoverClass(scope, classTargets);
-  forceVisible(scope, patches);
-  markRevealed(scope, revealedEls);
-  if (scope.parentElement) {
-    markHoverClass(scope.parentElement, classTargets);
+  // 作用域若包住顶栏：只处理非导航子树，禁止给壳层打 hover class（会扯开全部下拉）
+  const scopeHasNav = containsHostNav(scope);
+  if (!scopeHasNav && !isInsideHostNav(scope)) {
+    markHoverClass(scope, classTargets);
+    forceVisible(scope, patches);
+    markRevealed(scope, revealedEls);
+    const parent = scope.parentElement;
+    if (parent && !containsHostNav(parent) && !isHostNavRoot(parent)) {
+      markHoverClass(parent, classTargets);
+    }
   }
 
   const candidates = Array.from(scope.querySelectorAll<HTMLElement>('*'));
   for (const node of candidates) {
     const tag = node.tagName.toLowerCase();
     if (tag === 'script' || tag === 'style' || tag === 'br') continue;
+    if (isInsideHostNav(node) || isHostNavRoot(node)) continue;
 
     const hidden = !isEffectivelyVisible(node);
     const shortLeaf = isShortLeafLabel(node);
@@ -1304,6 +1536,7 @@ function forceRowHoverReveal(
       forceVisible(node, patches);
       let cur: HTMLElement | null = node.parentElement;
       for (let i = 0; i < 5 && cur && cur !== scope; i += 1) {
+        if (isInsideHostNav(cur) || isHostNavRoot(cur)) break;
         if (!isEffectivelyVisible(cur)) {
           forceVisible(cur, patches);
           markRevealed(cur, revealedEls);
@@ -1356,7 +1589,8 @@ async function ensureInViewport(el: HTMLElement): Promise<void> {
 }
 
 function markHoverClass(el: HTMLElement, classTargets: HTMLElement[]) {
-  el.classList.add('is-hover', 'hover', 'is-hovered', 'agent-forced-hover');
+  // 只用 agent 前缀：勿加 hover/is-hover/open（宿主顶栏常用这些 class 打开下拉）
+  el.classList.add('agent-forced-hover');
   el.setAttribute('data-agent-forced-hover', 'true');
   classTargets.push(el);
 }

@@ -22,6 +22,12 @@ import {
 } from '../llm/snapshot-cache';
 import { KV_STORE, type KvStore } from '../kv/kv.types';
 import type { RouteResult } from './intent-router';
+import {
+  clearFrozenIaNavPrior,
+  readFrozenIaNavPrior,
+  sameFrozenGoal,
+  writeFrozenIaNavPrior,
+} from './ia-nav-prior-cache';
 import { intentLabel, resolveChatIntent } from './resolve-intent';
 import { RuntimeTraceService } from './runtime-trace.service';
 
@@ -236,8 +242,11 @@ export class ChatOrchestrator {
       'decide',
       turn === 0 ? '正在规划下一步…' : `正在规划第 ${turn + 1} 步…`,
     );
+    // 首轮匹配并冻结；后续只复用 + 按路由刷新，禁止中途再 pickFeature
     const iaNavPrior = await this.loadIaNavPrior(body, {
       allowLlmMatch: turn === 0,
+      freezeForOperateLoop: true,
+      loopTurn: turn,
     });
     // 仅首轮提示能力定位；后续勿重复同一 matchedTitle（易误以为卡在定位）
     if (turn === 0 && iaNavPrior) {
@@ -340,22 +349,73 @@ export class ChatOrchestrator {
 
   /**
    * 加载已发布 IA → 试规划同款匹配 → Runtime 投影。
+   * 操作闭环：首轮匹配后冻结；后续步复用同一 plan，仅按当前路由刷新
+   * onTargetRoute / entryHints 等，禁止中途重新 pickFeature。
    * 无发布包 / 匹配失败时返回 null，不阻断决策。
    */
   private async loadIaNavPrior(
     body: ChatRequest,
-    options: { allowLlmMatch: boolean },
+    options: {
+      allowLlmMatch: boolean;
+      freezeForOperateLoop?: boolean;
+      loopTurn?: number;
+    },
   ): Promise<KnowledgeAgentProjection | null> {
     try {
       const pkg = await this.knowledge.getPublished(body.platformId);
       if (!pkg?.graph?.nodes?.length) return null;
 
-      const plan = await this.knowledgePlan.planPublished(
-        pkg,
-        body.message || '',
-        { allowLlmMatch: options.allowLlmMatch },
-      );
+      const currentRoute =
+        body.context?.currentRoute ?? body.context?.snapshot?.route ?? null;
+      const goal = body.message || '';
+      const cacheParams = {
+        platformId: body.platformId,
+        sessionId: body.sessionId,
+        taskId: body.taskId,
+      };
+      const turn = options.loopTurn ?? 0;
+      const freeze = options.freezeForOperateLoop === true;
+
+      // 闭环中途：只复用冻结规划，按路由重建投影；禁止再 pickFeature
+      if (freeze && turn > 0) {
+        const frozen = await readFrozenIaNavPrior(this.kv, cacheParams);
+        if (
+          frozen &&
+          sameFrozenGoal(frozen.goal, goal) &&
+          frozen.knowledgeVersion === pkg.version
+        ) {
+          await this.traces.recordBasis('页面导航：复用首轮规划', {
+            frozen: true,
+            matchedFeatureId: frozen.plan.matched?.featureId,
+            matchedTitle: frozen.plan.matched?.title,
+            knowledgeVersion: frozen.knowledgeVersion,
+            currentRoute,
+          });
+          return buildKnowledgeAgentProjection(
+            pkg,
+            frozen.plan,
+            currentRoute,
+          );
+        }
+        // 缓存缺失 / goal·版本变化：中途不再查图谱，交给 snapshot
+        this.logger.warn(
+          '操作闭环中途无可用冻结规划，跳过图谱重匹配，仅用页面快照',
+        );
+        await this.traces.recordBasis('页面导航：中途无冻结规划，跳过重匹配', {
+          frozen: false,
+          currentRoute,
+          knowledgeVersion: pkg.version,
+        });
+        return null;
+      }
+
+      const plan = await this.knowledgePlan.planPublished(pkg, goal, {
+        allowLlmMatch: options.allowLlmMatch,
+      });
       if (!plan.matched) {
+        if (freeze && turn === 0) {
+          await clearFrozenIaNavPrior(this.kv, cacheParams);
+        }
         await this.traces.recordBasis('页面导航未匹配', {
           warnings: plan.warnings,
           planIntent: plan.intent,
@@ -364,8 +424,15 @@ export class ChatOrchestrator {
         return null;
       }
 
-      const currentRoute =
-        body.context?.currentRoute ?? body.context?.snapshot?.route ?? null;
+      if (freeze) {
+        await writeFrozenIaNavPrior(this.kv, {
+          ...cacheParams,
+          goal,
+          knowledgeVersion: pkg.version,
+          plan,
+        });
+      }
+
       return buildKnowledgeAgentProjection(pkg, plan, currentRoute);
     } catch (err) {
       this.logger.warn(

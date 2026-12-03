@@ -65,12 +65,20 @@ export function inferPostSubmitSignals(
  * - 有错误信号 → ask
  * - 仍为 issued / 信号不清 → ask（unknown）
  * - 有成功信号 → 允许 done，并标 completion=verified
+ *
+ * 另：页内点选目标（第N个/轮播等）若最后一步已偏航到无关导航，禁止假完成。
  */
 export function guardPrematureDone(
   request: ChatRequest,
   response: ChatResponse,
 ): ChatResponse {
   if (response.decision.type !== 'done') return response;
+
+  const diverted = guardInPageClickFalseDone(request, response);
+  if (diverted) return diverted;
+
+  const unverifiedOrdinal = guardOrdinalClickUnverifiedDone(request, response);
+  if (unverifiedOrdinal) return unverifiedOrdinal;
 
   const last = lastHistoryEntry(request);
   if (!last || !isSubmitLikeAct(last.act)) return response;
@@ -115,6 +123,107 @@ export function guardPrematureDone(
     reply:
       '提交类操作已经发出，但我还没有可靠的成功证据，所以先不报完成，避免误报。请看一下结果，或告诉我页面上显示了什么。',
   };
+}
+
+/** 带序数的页内点选目标（结构信号，非业务词表） */
+const ORDINAL_GOAL_RE = /第\s*\d+\s*个/;
+
+/**
+ * 目标含「第 N 个 …」时：最后一步 click 必须仍能对上目标线索，否则禁止假完成。
+ * 不依赖任何站点菜单文案。
+ */
+function guardInPageClickFalseDone(
+  request: ChatRequest,
+  response: ChatResponse,
+): ChatResponse | null {
+  const goal = request.message || '';
+  if (!ORDINAL_GOAL_RE.test(goal)) return null;
+
+  const history = request.context?.loop?.history ?? [];
+  if (!history.length) return null;
+
+  const last = history[history.length - 1];
+  if (!last?.ok || last.act.action !== 'click') return null;
+
+  const lastDesc = last.act.description || '';
+  if (sharesOrdinalGoalCue(goal, lastDesc)) return null;
+
+  // 历史上曾有过对齐序数目标的一步，但最后一步已经偏走
+  const hadAligned = history.some(
+    (h) =>
+      h.ok &&
+      h.act.action === 'click' &&
+      sharesOrdinalGoalCue(goal, h.act.description || ''),
+  );
+  if (!hadAligned) return null;
+
+  return {
+    decision: {
+      type: 'ask',
+      question: '刚才似乎点到了别的入口。要继续找你要的那一项，还是你指定要点哪一个？',
+    },
+    reply:
+      '我还不能确认已经点到你要的那一项，最后一步已经偏离目标，所以先不报完成。',
+  };
+}
+
+function sharesOrdinalGoalCue(goal: string, desc: string): boolean {
+  const ordinal = goal.match(/第\s*\d+\s*个/);
+  if (!ordinal) return false;
+  const cue = ordinal[0].replace(/\s+/g, '');
+  const d = desc.replace(/\s+/g, '');
+  if (d.includes(cue)) return true;
+  // 「第六个」与「第 6 个」等同：比数字
+  const n = cue.match(/\d+/);
+  if (n && new RegExp(`第\\s*${n[0]}\\s*个`).test(desc)) return true;
+  return false;
+}
+
+/**
+ * 描述里自称点到了「第 N 个」，但页上无弹层/成功态时，禁止仅凭文案报 done。
+ */
+function guardOrdinalClickUnverifiedDone(
+  request: ChatRequest,
+  response: ChatResponse,
+): ChatResponse | null {
+  if (response.decision.type !== 'done') return null;
+  if (response.decision.completion === 'verified') return null;
+
+  const goal = request.message || '';
+  if (!ORDINAL_GOAL_RE.test(goal)) return null;
+
+  const last = lastHistoryEntry(request);
+  if (!last?.ok || last.act.action !== 'click') return null;
+  if (!sharesOrdinalGoalCue(goal, last.act.description || '')) return null;
+
+  const snap = request.context?.snapshot;
+  if (ordinalClickHasPageEvidence(snap)) return null;
+
+  return {
+    decision: {
+      type: 'ask',
+      question: '这一项看起来点过了，但页面上还没有明显变化。是否已经打开了正确内容，还是要换一个？',
+    },
+    reply:
+      '我点过声称的目标项，但当前页还没有弹层或成功提示，所以先不报完成。请看一下是否对，或告诉我要怎么调整。',
+  };
+}
+
+function ordinalClickHasPageEvidence(snapshot: PageSnapshot | undefined): boolean {
+  if (!snapshot?.tree?.length) return false;
+  for (const n of snapshot.tree) {
+    const role = (n.role || '').toLowerCase();
+    if (
+      role === 'dialog' ||
+      role === 'alertdialog' ||
+      role === 'alert' ||
+      role === 'status'
+    ) {
+      return true;
+    }
+  }
+  const signal = inferPostSubmitSignals(snapshot);
+  return signal === 'success';
 }
 
 /** 提交后根据信号给出决策（不做「点过就算完成」） */

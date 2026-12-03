@@ -386,6 +386,11 @@ export function GraphDraftNodePanel({
         )}
       </div>
 
+      {node.reviewStatus === 'pending' ? (
+        <Typography.Text type="secondary" className="text-12px!">
+          待核对：确认无问题可放行，或拒绝。
+        </Typography.Text>
+      ) : null}
       {node.reviewStatus === 'accepted' ? (
         <Typography.Text type="secondary" className="text-12px!">
           当前已接受
@@ -410,7 +415,7 @@ export function GraphDraftNodePanel({
             disabled={busy}
             onClick={() => setReview('accepted')}
           >
-            接受
+            无问题
           </Button>
         )}
         <Button

@@ -47,6 +47,16 @@ export function evaluateEnrichNeed(
     ['hover', 'click', 'waitFor'].includes(h.act.action),
   ).length;
 
+  // 「第 N 个 …」页内点选：扁平树常缺有序卡片/幻灯项，先深扫 regions（结构信号，非业务词）
+  if (ORDINAL_IN_PAGE_RE.test(request.message || '')) {
+    return {
+      needed: true,
+      reason: 'ordinal_in_page_need_regions',
+      reply: '要找的是第几项，我先补充查看页面上的卡片和分区，再继续。',
+      focus,
+    };
+  }
+
   // 已有足够可见操作入口时，交给 LLM / 通用探索，不必补扫
   if (visibleActions.length >= 3 && !snap.truncated) {
     return empty;
@@ -155,26 +165,37 @@ function looksLikeMissingOverlay(text: string): boolean {
   );
 }
 
+/** 带序数的页内点选（如「第 6 个 …」）；仅结构信号 */
+const ORDINAL_IN_PAGE_RE = /第\s*\d+\s*个/;
+
 export function extractFocus(goal: string): string[] {
-  return goal
-    .toLowerCase()
-    .split(/[\s,，。、:：/\\|()（）【】\[\]{}"'“”]+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 2)
-    .filter(
-      (t) =>
-        ![
-          '帮我',
-          '打开',
-          '进入',
-          '点击',
-          '一下',
-          '进行',
-          '操作',
-          '页面',
-        ].includes(t),
-    )
-    .slice(0, 8);
+  const raw = (goal || '').toLowerCase();
+  const out: string[] = [];
+  const stop = new Set([
+    '帮我',
+    '打开',
+    '进入',
+    '点击',
+    '一下',
+    '进行',
+    '操作',
+    '页面',
+  ]);
+  const push = (t: string) => {
+    const s = t.trim();
+    if (s.length < 2 || stop.has(s) || out.includes(s)) return;
+    out.push(s);
+  };
+
+  // 中文无空格：优先抽出「第N个…」结构片段，避免整句当一个 focus（无业务词表）
+  const ordinal = raw.match(/第\s*\d+\s*个\s*[\u4e00-\u9fff\w]{0,8}/);
+  if (ordinal) push(ordinal[0].replace(/\s+/g, ''));
+  const ordinalBare = raw.match(/第\s*\d+\s*个/);
+  if (ordinalBare) push(ordinalBare[0].replace(/\s+/g, ''));
+  for (const part of raw.split(/[\s,，。、:：/\\|()（）【】\[\]{}"'“”]+/)) {
+    push(part);
+  }
+  return out.slice(0, 8);
 }
 
 function looksLikeGiveUp(reply: string): boolean {

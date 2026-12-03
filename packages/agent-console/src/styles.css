@@ -26,6 +26,8 @@ body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  /* Row gutter 负边距会略微撑宽；仅 overflow-y:auto 时 overflow-x 会跟着变 auto，出现无意义的横条 */
+  overflow-x: hidden;
 }
 
 .console-main > .page-fill {

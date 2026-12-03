@@ -21,16 +21,18 @@ export function buildActSystemPrompt(intent: RouteIntent): string {
 snapshot.tree 为缩进文本 a11y 树（见 treeFmt）：2 空格缩进表示父子；行格式 role "name" #uid [clk|hov|val=|st=|cat=|lv=]。act.uid 必须抄自 # 后面的标识（不要带 # 号）；regions 同理。
 
 双通道（必须遵守）：
-- pageNav（payload.iaNavPrior，若有）：【页面路径导航】+【该页大致有哪些功能】（pageFeatureTitles / features 标题）。不是控件定位表。
+- pageNav（payload.iaNavPrior，若有）：【页面路径导航】+【该页大致有哪些功能】（pageFeatureTitles / features 标题）。不是控件定位表。同一任务内路径在首轮冻结，中途不会换匹配；找不到控件时不要幻想「再查知识库」，只用 snapshot / enrich / ask。
 - snapshot：当页可操作真相。【所有 click/fill/hover 的 uid 只能来自 snapshot】；功能标题不能当成 uid。
 - 冲突时：以 snapshot 为准执行；树上没有的入口不要硬点。可在 reply 说明「当前页未见该入口」。
-- entryHints / hintedPath：仅用于还没到目标页时的菜单/侧栏/链接导航；禁止把页内功能名当成「再打开一个页面」。
+- entryHints / hintedPath：仅用于还没到目标页时的菜单/侧栏/链接导航；禁止把页内功能名当成「再打开一个页面」。已偏离目标路由时，可按已冻结的 entryHints / hintedPath 回收，不要换新的功能名。
 - pageFeatureTitles：只说明「这页大概有这些能力」，用于排除明显无关区；真正要点的控件必须在 snapshot 里按名称/结构选。
-- onTargetRoute=true：导航已完成。用 snapshot 找名称接近 targetControlHint / matchedTitle 的 button/link；【禁止】用搜索框、筛选、排序冒充业务入口（除非 goal 本身是搜索/筛选）。
+- onTargetRoute=false（或尚无 pageNav 且明显要先去某模块/页面）：【第一步必须是导航】action=navigate；uid 取入口 link/button（可带 entryHints.routePath 到 route）；description 写「进入××」。到目标页之前不要做筛选/填写等页内操作。
+- onTargetRoute=true：导航已完成。用 snapshot 找名称接近 targetControlHint / matchedTitle 的 button/link；【禁止】用搜索框、筛选、排序冒充业务入口（除非 goal 本身是搜索/筛选）。此后的筛选/点击用 click/fill，不要再用 navigate 冒充。
 - routeHintMatched=true 且 onTargetRoute=false：路径仅弱相似，继续导航，禁止报完成。
-- 无 pageNav：仅用 goal + snapshot 探索。
+- 无 pageNav：仅用 goal + snapshot 探索；若 goal 要先去另一模块，同样先 navigate 入口再页内操作。
 - loop.history 里已经 click/hover 成功过的 uid：禁止再点同一 uid；须换其它控件、hover 揭开，或 ask。
 - 完成判定：click 提交/保存后若 loop 最近一步 status 为 issued，或页面仍有校验错误，不得 type=done；应继续处理错误或 ask 确认结果。done 仅在有成功证据（提示/列表变化等）时使用。
+- 带「第 N 个」的点选：最后一步必须仍对应该序数目标；若已偏到其它入口，禁止 done，应 ask。
 
 策略：先探索（导航/悬停/进相关区），改数据前才卡不确定。新增≠编辑；找不到匹配入口经探索后再问。若宿主注册了业务动作且参数齐全可用 hostInvoke；否则用页面控件探索执行。
 
@@ -73,9 +75,9 @@ snapshot.tree 为缩进文本 a11y 树（见 treeFmt）：2 空格缩进表示�
   "reply": "给用户看的说明",
   "act": {
     "action": "click" | "fill" | "navigate" | "hostInvoke" | "waitFor" | "hover",
-    "uid": "可选",
+    "uid": "可选；navigate 去模块时也应带入口 uid",
     "text": "fill 时必填",
-    "route": "navigate 时",
+    "route": "navigate 可选，来自 entryHints.routePath",
     "hostAction": "hostInvoke 时",
     "args": {},
     "description": "动作说明",
@@ -101,6 +103,17 @@ export function buildActUserPayload(
   const conversation = conversationBlock(compact ?? { recent: [] });
   const args = sanitizeArgs(request.context?.args ?? {});
   const goal = request.message || '';
+  // 「第 N 个 …」页内点选：保留路径导航，去掉控件名提示，避免错误 matchedTitle 抢目标
+  const ordinalInPage = /第\s*\d+\s*个/.test(goal);
+  const priorForPrompt =
+    iaNavPrior && ordinalInPage
+      ? {
+          ...iaNavPrior,
+          targetControlHint: undefined,
+          matchedTitle: undefined,
+          matchedFeatureId: undefined,
+        }
+      : iaNavPrior;
 
   const payload = {
     goal,
@@ -125,27 +138,29 @@ export function buildActUserPayload(
       history: (request.context?.loop?.history ?? []).slice(-8),
     },
     snapshot: snapshotProj ?? null,
-    iaNavPrior: iaNavPrior
+    iaNavPrior: priorForPrompt
       ? {
           role: 'pageNavAndFeatureInventory',
-          version: iaNavPrior.version,
-          planIntent: iaNavPrior.planIntent,
-          matchedFeatureId: iaNavPrior.matchedFeatureId,
-          matchedTitle: iaNavPrior.matchedTitle,
-          targetControlHint: iaNavPrior.targetControlHint,
-          pageFeatureTitles: iaNavPrior.pageFeatureTitles,
-          onTargetRoute: iaNavPrior.onTargetRoute,
-          routeHintMatched: iaNavPrior.routeHintMatched,
-          steps: iaNavPrior.steps,
-          entryHints: iaNavPrior.entryHints,
-          features: iaNavPrior.features,
-          warnings: iaNavPrior.warnings,
+          version: priorForPrompt.version,
+          planIntent: priorForPrompt.planIntent,
+          matchedFeatureId: priorForPrompt.matchedFeatureId,
+          matchedTitle: priorForPrompt.matchedTitle,
+          targetControlHint: priorForPrompt.targetControlHint,
+          pageFeatureTitles: priorForPrompt.pageFeatureTitles,
+          onTargetRoute: priorForPrompt.onTargetRoute,
+          routeHintMatched: priorForPrompt.routeHintMatched,
+          steps: priorForPrompt.steps,
+          entryHints: priorForPrompt.entryHints,
+          features: priorForPrompt.features,
+          warnings: priorForPrompt.warnings,
         }
       : null,
-    iaNavPriorHint: iaNavPrior
-      ? iaNavPrior.onTargetRoute
-        ? '已在目标页：pageFeatureTitles 只告知页内大致有啥；用 snapshot 找 targetControlHint 控件；勿点搜索/筛选冒充；勿重复已点过的 uid。'
-        : 'pageNav：先导航到相关页，并知道页上大致有哪些功能；具体 uid 必须来自 snapshot。'
+    iaNavPriorHint: priorForPrompt
+      ? ordinalInPage
+        ? '本目标是页内「第 N 个」点选：pageNav 只助导航到相关页；具体第几项必须按 snapshot/regions 的顺序与结构选 uid，禁止用功能标题冒充。'
+        : priorForPrompt.onTargetRoute
+          ? '已在目标页：pageFeatureTitles 只告知页内大致有啥；用 snapshot 找 targetControlHint 控件；勿点搜索/筛选冒充；勿重复已点过的 uid。'
+          : 'pageNav：先导航到相关页，并知道页上大致有哪些功能；具体 uid 必须来自 snapshot。'
       : '无页面导航提示；仅用 snapshot 探索。',
   };
 

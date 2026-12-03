@@ -816,7 +816,7 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
                 : {
                     key: 'accept',
                     icon: <CheckOutlined />,
-                    label: '接受',
+                    label: '无问题',
                   },
               {
                 key: 'reject',
@@ -898,7 +898,7 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
           applyDraft(next);
           antMessage.success(
             status === 'accepted'
-              ? '已接受'
+              ? '已标记无问题'
               : status === 'rejected'
                 ? '已拒绝'
                 : '已改回待审',

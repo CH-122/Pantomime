@@ -130,12 +130,16 @@ export const DEFAULT_POLICY: GraphPolicy = {
   needsReviewOnly: false,
 };
 
+/**
+ * 图谱「例外候选 / 仅需核对」：与发布门禁一致——仅 pending 且（P0 或无摘录）。
+ * 已接受 / 已拒绝不再标橙，否则核对完仍只剩「改回待审 / 拒绝」、看不到正向确认。
+ */
 export function nodeNeedsReview(input: {
   reviewStatus?: string;
   priority?: string;
   evidence?: Array<{ quote?: string }>;
 }): boolean {
-  if (input.reviewStatus === 'pending') return true;
+  if (input.reviewStatus !== 'pending') return false;
   if (input.priority === 'P0') return true;
   const hasQuote = (input.evidence ?? []).some((e) => Boolean(e.quote?.trim()));
   return !hasQuote;

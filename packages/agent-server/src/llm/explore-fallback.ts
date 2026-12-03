@@ -6,11 +6,16 @@ import type {
 } from '@pantomime/agent-protocol';
 import type { RouteIntent } from '../runtime/intent-router';
 import {
+  buildEnrichResponse,
+  extractFocus,
+} from './enrich-needed';
+import {
   inferMutationMode,
   mutationScoreDelta,
 } from './mutation-mode';
 
 const MIN_EXPLORE_BEFORE_GIVE_UP = 3;
+const ORDINAL_IN_PAGE_RE = /第\s*\d+\s*个/;
 
 /**
  * 操作类意图若过早放弃：用通用探索补一步。
@@ -57,6 +62,22 @@ export function applyExploreFallback(
 
   const tree = request.context?.snapshot?.tree ?? [];
   if (!tree.length) return response;
+
+  // 序数点选：优先 enrich，禁止随机 hover/短链抢走目标
+  const enrichCount = request.context?.loop?.enrichCount ?? 0;
+  const hasRegions = (request.context?.snapshot?.regions?.length ?? 0) > 0;
+  if (
+    ORDINAL_IN_PAGE_RE.test(request.message || '') &&
+    enrichCount < 1 &&
+    !hasRegions
+  ) {
+    return buildEnrichResponse({
+      needed: true,
+      reason: 'ordinal_explore_upgrade_enrich',
+      reply: '要找的是第几项，我先补充查看页面上的卡片和分区，再继续。',
+      focus: extractFocus(request.message),
+    });
+  }
 
   const tried = new Set(
     history.map((h) => h.act.uid).filter((uid): uid is string => Boolean(uid)),
@@ -240,12 +261,13 @@ function scoreNode(
       n.role === 'menuitem',
   );
 
-  if (tokensHit(name, goalTokens)) score += 10;
+  const hitGoal = tokensHit(name, goalTokens);
+  if (hitGoal) score += 10;
   if (isAction) score += mutationScoreDelta(mutationMode, name);
 
-  // 可见短操作：字面不必等于目标词，但是通用入口
+  // 可见短操作：命中目标词才高分；未命中只给微弱分，避免无关短链接抢走带序数的页内目标
   if (isAction && !n.hiddenUntilHover && isShortLabel(name)) {
-    score += 14;
+    score += hitGoal ? 14 : goalHasOrdinal(goalTokens) ? 0 : 2;
   }
 
   // 同区域：父级或兄弟内容命中目标词
@@ -320,15 +342,43 @@ function tokensHit(name: string, tokens: string[]): boolean {
 }
 
 function tokenizeGoal(goal: string): string[] {
-  return goal
-    .toLowerCase()
-    .split(/[\s,，。、:：/\\|()（）【】\[\]{}"'“”]+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 2)
-    .filter(
-      (t) =>
-        !['帮我', '打开', '进入', '点击', '一下', '进行', '操作', '页面'].includes(
-          t,
-        ),
-    );
+  return extractGoalTokens(goal);
+}
+
+/** 中文无空格时优先抽出「第N个…」结构片段，不做业务同义词表 */
+function extractGoalTokens(goal: string): string[] {
+  const raw = (goal || '').toLowerCase();
+  const out: string[] = [];
+  const stop = new Set([
+    '帮我',
+    '打开',
+    '进入',
+    '点击',
+    '一下',
+    '进行',
+    '操作',
+    '页面',
+  ]);
+  const push = (t: string) => {
+    const s = t.trim();
+    if (s.length < 2 || stop.has(s) || out.includes(s)) return;
+    out.push(s);
+  };
+
+  const ordinal = raw.match(/第\s*\d+\s*个\s*[\u4e00-\u9fff\w]{0,8}/);
+  if (ordinal) push(ordinal[0].replace(/\s+/g, ''));
+
+  for (const part of raw.split(/[\s,，。、:：/\\|()（）【】\[\]{}"'“”]+/)) {
+    push(part);
+  }
+
+  // 整句无分隔时：再抽序数本身，供命中「第六个」类描述
+  const ordinalBare = raw.match(/第\s*\d+\s*个/);
+  if (ordinalBare) push(ordinalBare[0].replace(/\s+/g, ''));
+
+  return out.slice(0, 12);
+}
+
+function goalHasOrdinal(goalTokens: string[]): boolean {
+  return goalTokens.some((t) => /第\s*\d+\s*个/.test(t));
 }

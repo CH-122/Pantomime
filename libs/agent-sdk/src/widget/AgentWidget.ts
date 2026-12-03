@@ -2291,7 +2291,7 @@ function actionVerb(action: AgentAct['action']): string {
     click: '点击',
     fill: '填写',
     waitFor: '等待',
-    navigate: '跳转',
+    navigate: '导航',
     hostInvoke: '执行',
   };
   return map[action] || action;
@@ -2319,7 +2319,7 @@ function activityToolLabel(tool: string): string {
     hover: '悬停揭开',
     fill: '填写',
     waitFor: '等待',
-    navigate: '跳转',
+    navigate: '导航',
     hostInvoke: '宿主动作',
     scan: '页面扫描',
     handoff: '跨页衔接',
@@ -2351,6 +2351,6 @@ function statusBusy(act: AgentAct, detail?: string): string {
   if (act.action === 'hover') return '正在做：查看页面';
   if (act.action === 'click') return '正在做：点击控件';
   if (act.action === 'waitFor') return '正在做：等待页面更新';
-  if (act.action === 'navigate') return '正在做：页面跳转';
+  if (act.action === 'navigate') return '正在做：页面导航';
   return '正在做：处理中';
 }

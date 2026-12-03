@@ -49,6 +49,7 @@ import {
   applyMutationModeGuard,
   inferMutationMode,
 } from './mutation-mode';
+import { promoteEntryClickToNavigate } from './nav-step';
 import {
   applyRepeatActGuard,
   goalLooksAlreadySatisfied,
@@ -399,9 +400,16 @@ export class LlmService {
     }
     const outcomeGuarded = guardPrematureDone(request, explored);
     if (outcomeGuarded !== explored) {
-      this.logger.log('结果核验：提交后无证据的 done 已降为 ask');
+      this.logger.log('结果核验：无证据或偏航的 done 已降为 ask');
     }
-    const response = scrubLeakyOperateReply(finalIntent, outcomeGuarded);
+    const navPromoted = promoteEntryClickToNavigate(
+      outcomeGuarded,
+      iaNavPrior ?? null,
+    );
+    if (navPromoted !== outcomeGuarded) {
+      this.logger.log('步骤导航：未到目标页的入口 click 已提升为 navigate');
+    }
+    const response = scrubLeakyOperateReply(finalIntent, navPromoted);
     return {
       intent: finalIntent,
       response: ensureActConfirmFlags(response, request),
@@ -613,8 +621,9 @@ function normalizeAct(
   if (action === 'fill' && (act.text === undefined || act.text === '')) {
     throw new RecoverableActError('fill 缺少 text');
   }
-  if (action === 'navigate' && !act.route) {
-    throw new RecoverableActError('navigate 缺少 route');
+  // navigate：SPA 入口可只带 uid；纯路由跳转需 route
+  if (action === 'navigate' && !act.route && !act.uid) {
+    throw new RecoverableActError('navigate 需要 uid 或 route');
   }
   if (action === 'hostInvoke' && !act.hostAction) {
     throw new RecoverableActError('hostInvoke 缺少 hostAction');
@@ -642,7 +651,7 @@ function normalizeAct(
       .flatMap((r) => r.actions)
       .find((a) => a.uid === act.uid)?.parentUid;
     const parentUid = parentFromTree || parentFromRegion;
-    if (parentUid && (action === 'click' || action === 'hover')) {
+    if (parentUid && (action === 'click' || action === 'hover' || action === 'navigate')) {
       act.args = { ...(act.args ?? {}), parentUid };
     }
   }
