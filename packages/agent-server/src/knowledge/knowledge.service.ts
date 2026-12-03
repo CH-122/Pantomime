@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, LessThan, Repository } from 'typeorm';
+import { randomUUID } from 'crypto';
 import type {
   DocumentExtractImpact,
   KnowledgeChunk,
@@ -15,9 +16,11 @@ import type {
   KnowledgeGraphDraft,
   KnowledgeGraphEdge,
   KnowledgeGraphFeatureNode,
+  KnowledgeNodeKind,
   KnowledgePageMention,
   KnowledgePriority,
   KnowledgeReviewStatus,
+  KnowledgeRouteHint,
   PlatformKnowledgePackage,
 } from '@pantomime/agent-protocol';
 import { OpenAiClient } from '../llm/openai.client';
@@ -30,6 +33,8 @@ import {
   cloneExtractBundle,
   diffDraftExtractImpact,
 } from './document-extract-impact';
+import { featureIdFromTitle } from './feature-id';
+import { filterIllegalEdges, isContainsPairAllowed } from './ia-graph';
 import { KnowledgeDocumentEntity } from './entities/knowledge-document.entity';
 import { KnowledgeChunkEntity } from './entities/knowledge-chunk.entity';
 import { KnowledgeJobEntity } from './entities/knowledge-job.entity';
@@ -43,7 +48,12 @@ import {
   type ExtractCatalogEntry,
   type ExtractPlatformContext,
 } from './knowledge-extract.service';
+import { nodeIdForKind } from './normalize-chunk-extract';
 import { consolidateNearDuplicates } from './near-duplicate';
+import {
+  acceptSafePending,
+  collectPublishExceptions,
+} from './exception-gate';
 import { mergePageMentionsIntoPageRoutes } from './page-mentions-merge';
 import { decodeUploadFilename } from './filename-encoding';
 import { PlatformsService } from '../platforms/platforms.service';
@@ -387,6 +397,255 @@ export class KnowledgeService implements OnModuleInit {
     return this.toDraft(row);
   }
 
+  /** 图谱编辑：新建节点；可选 parentId 建 contains 边 */
+  async createDraftNode(
+    platformId: string,
+    input: {
+      kind: KnowledgeNodeKind;
+      title: string;
+      summary?: string;
+      parentId?: string;
+      hintedPath?: string;
+    },
+  ): Promise<KnowledgeGraphDraft> {
+    const row = await this.requireDraft(platformId);
+    const title = input.title?.trim();
+    if (!title) throw new BadRequestException('title required');
+    const kind = input.kind;
+    if (kind !== 'module' && kind !== 'page' && kind !== 'feature') {
+      throw new BadRequestException('kind must be module|page|feature');
+    }
+
+    const featureId = featureIdFromTitle(title);
+    let id = nodeIdForKind(kind, featureId);
+    if (row.graph.nodes.some((n) => n.id === id)) {
+      id = nodeIdForKind(kind, `${featureId}_${hashShort(title)}`);
+    }
+    if (row.graph.nodes.some((n) => n.id === id)) {
+      throw new BadRequestException(`节点 id 冲突：${id}`);
+    }
+
+    const routes: KnowledgeRouteHint[] | undefined =
+      kind === 'page' && input.hintedPath?.trim()
+        ? [{ hintedPath: input.hintedPath.trim(), verified: false }]
+        : undefined;
+
+    const node: KnowledgeGraphFeatureNode = {
+      id,
+      kind,
+      featureId: id.includes(':') ? id.slice(id.indexOf(':') + 1) : featureId,
+      title,
+      summary: input.summary?.trim() || undefined,
+      confidence: 0.5,
+      priority: 'P1',
+      reviewStatus: 'pending',
+      sourceDocumentIds: [],
+      routes,
+    };
+
+    let edges = [...row.graph.edges];
+    if (input.parentId) {
+      const parent = row.graph.nodes.find((n) => n.id === input.parentId);
+      if (!parent) throw new NotFoundException(`父节点不存在：${input.parentId}`);
+      if (!isContainsPairAllowed(parent.kind, kind)) {
+        throw new BadRequestException(
+          `contains 不允许 ${parent.kind} → ${kind}`,
+        );
+      }
+      edges.push({
+        id: `edge:${randomUUID()}`,
+        from: parent.id,
+        to: id,
+        rel: 'contains',
+        confidence: 0.9,
+        priority: 'P2',
+        reviewStatus: 'pending',
+        sourceDocumentIds: [],
+      });
+    }
+
+    edges = filterIllegalEdges([...row.graph.nodes, node], edges);
+    row.graph = {
+      nodes: [...row.graph.nodes, node],
+      edges,
+    };
+    await this.drafts.save(row);
+    return this.toDraft(row);
+  }
+
+  /** 图谱编辑：改标题/摘要/路由/父级（contains 重挂） */
+  async patchDraftNode(
+    platformId: string,
+    nodeId: string,
+    patch: {
+      title?: string;
+      summary?: string | null;
+      hintedPath?: string | null;
+      parentId?: string | null;
+    },
+  ): Promise<KnowledgeGraphDraft> {
+    const row = await this.requireDraft(platformId);
+    const node = row.graph.nodes.find((n) => n.id === nodeId);
+    if (!node) throw new NotFoundException(`节点不存在：${nodeId}`);
+
+    if (patch.title !== undefined) {
+      const title = patch.title.trim();
+      if (!title) throw new BadRequestException('title 不能为空');
+      node.title = title;
+    }
+    if (patch.summary !== undefined) {
+      const s = patch.summary?.trim();
+      node.summary = s || undefined;
+    }
+    if (patch.hintedPath !== undefined && node.kind === 'page') {
+      const path = patch.hintedPath?.trim();
+      node.routes = path
+        ? [{ hintedPath: path, verified: false }]
+        : undefined;
+    }
+
+    let edges = [...row.graph.edges];
+    if (patch.parentId !== undefined) {
+      // 去掉指向本节点的旧 contains
+      edges = edges.filter(
+        (e) => !(e.rel === 'contains' && e.to === nodeId),
+      );
+      if (patch.parentId) {
+        const parent = row.graph.nodes.find((n) => n.id === patch.parentId);
+        if (!parent) {
+          throw new NotFoundException(`父节点不存在：${patch.parentId}`);
+        }
+        if (!isContainsPairAllowed(parent.kind, node.kind)) {
+          throw new BadRequestException(
+            `contains 不允许 ${parent.kind} → ${node.kind}`,
+          );
+        }
+        edges.push({
+          id: `edge:${randomUUID()}`,
+          from: parent.id,
+          to: nodeId,
+          rel: 'contains',
+          confidence: 0.9,
+          priority: 'P2',
+          reviewStatus: 'pending',
+          sourceDocumentIds: [],
+        });
+      }
+    }
+
+    row.graph = {
+      nodes: row.graph.nodes.map((n) => (n.id === nodeId ? { ...node } : n)),
+      edges: filterIllegalEdges(row.graph.nodes, edges),
+    };
+    await this.drafts.save(row);
+    return this.toDraft(row);
+  }
+
+  /** 图谱编辑：删除节点并级联相关边 */
+  async deleteDraftNode(
+    platformId: string,
+    nodeId: string,
+  ): Promise<KnowledgeGraphDraft> {
+    const row = await this.requireDraft(platformId);
+    if (!row.graph.nodes.some((n) => n.id === nodeId)) {
+      throw new NotFoundException(`节点不存在：${nodeId}`);
+    }
+    const nodes = row.graph.nodes.filter((n) => n.id !== nodeId);
+    const edges = row.graph.edges.filter(
+      (e) => e.from !== nodeId && e.to !== nodeId,
+    );
+    row.graph = { nodes, edges };
+    await this.drafts.save(row);
+    return this.toDraft(row);
+  }
+
+  async createDraftEdge(
+    platformId: string,
+    input: {
+      from: string;
+      to: string;
+      rel: KnowledgeGraphEdge['rel'];
+    },
+  ): Promise<KnowledgeGraphDraft> {
+    const row = await this.requireDraft(platformId);
+    const from = row.graph.nodes.find((n) => n.id === input.from);
+    const to = row.graph.nodes.find((n) => n.id === input.to);
+    if (!from || !to) throw new NotFoundException('边端点节点不存在');
+    if (input.from === input.to) {
+      throw new BadRequestException('禁止自环');
+    }
+    const rel = input.rel;
+    if (
+      rel !== 'contains' &&
+      rel !== 'depends_on' &&
+      rel !== 'prerequisite' &&
+      rel !== 'related'
+    ) {
+      throw new BadRequestException('非法 rel');
+    }
+    if (rel === 'contains' && !isContainsPairAllowed(from.kind, to.kind)) {
+      throw new BadRequestException(
+        `contains 不允许 ${from.kind} → ${to.kind}`,
+      );
+    }
+    if (
+      rel !== 'contains' &&
+      from.kind === 'feature' &&
+      to.kind === 'feature'
+    ) {
+      throw new BadRequestException('禁止 Feature↔Feature 关系边');
+    }
+    const key = `${input.from}|${rel}|${input.to}`;
+    if (row.graph.edges.some((e) => `${e.from}|${e.rel}|${e.to}` === key)) {
+      throw new BadRequestException('边已存在');
+    }
+    const edge: KnowledgeGraphEdge = {
+      id: `edge:${randomUUID()}`,
+      from: input.from,
+      to: input.to,
+      rel,
+      confidence: 0.8,
+      priority: rel === 'contains' ? 'P2' : 'P3',
+      reviewStatus: 'pending',
+      sourceDocumentIds: [],
+    };
+    const edges = filterIllegalEdges(row.graph.nodes, [
+      ...row.graph.edges,
+      edge,
+    ]);
+    if (!edges.some((e) => e.id === edge.id)) {
+      throw new BadRequestException('边未通过合法性校验');
+    }
+    row.graph = { nodes: row.graph.nodes, edges };
+    await this.drafts.save(row);
+    return this.toDraft(row);
+  }
+
+  async deleteDraftEdge(
+    platformId: string,
+    edgeId: string,
+  ): Promise<KnowledgeGraphDraft> {
+    const row = await this.requireDraft(platformId);
+    const before = row.graph.edges.length;
+    row.graph = {
+      nodes: row.graph.nodes,
+      edges: row.graph.edges.filter((e) => e.id !== edgeId),
+    };
+    if (row.graph.edges.length === before) {
+      throw new NotFoundException(`边不存在：${edgeId}`);
+    }
+    await this.drafts.save(row);
+    return this.toDraft(row);
+  }
+
+  private async requireDraft(
+    platformId: string,
+  ): Promise<KnowledgeGraphDraftEntity> {
+    const row = await this.drafts.findOne({ where: { platformId } });
+    if (!row) throw new NotFoundException('尚无知识草稿，请先上传并抽取文档');
+    return row;
+  }
+
   /**
    * 人工合并：把 absorb 节点并入 keep（保留 keep 的 title/文案），
    * 合并来源与证据，边端点重映射到 keep，删除 absorb。
@@ -624,59 +883,58 @@ export class KnowledgeService implements OnModuleInit {
     return this.toDraft(row);
   }
 
-  /** 一键信任：接受全部非 P0 的 pending 节点与边（熟悉业务时的快车道） */
+  /**
+   * 放行安全项（例外门禁）：非 P0 且有摘录的 pending → accepted；
+   * 无依据 / P0 仍留待人处理。
+   */
   async trustNonP0Pending(platformId: string): Promise<KnowledgeGraphDraft> {
     const row = await this.drafts.findOne({ where: { platformId } });
     if (!row) throw new NotFoundException('尚无知识草稿');
-    const now = new Date().toISOString();
-
-    for (const n of row.graph.nodes) {
-      if (n.reviewStatus === 'pending' && n.priority !== 'P0') {
-        n.reviewStatus = 'accepted';
-        n.autoReview = {
-          autoAccepted: true,
-          ruleIds: ['trust_non_p0'],
-          reviewedAt: now,
-        };
-      }
-    }
-    const acceptedIds = new Set(
-      row.graph.nodes
-        .filter((n) => n.reviewStatus === 'accepted')
-        .map((n) => n.id),
-    );
-    for (const e of row.graph.edges) {
-      if (
-        e.reviewStatus === 'pending' &&
-        e.priority !== 'P0' &&
-        acceptedIds.has(e.from) &&
-        acceptedIds.has(e.to)
-      ) {
-        e.reviewStatus = 'accepted';
-      }
-    }
-    for (const m of row.pageMentions) {
-      if (m.reviewStatus === 'pending') {
-        m.reviewStatus = 'rejected';
-      }
-    }
-
-    row.graph = {
-      ...row.graph,
-      nodes: [...row.graph.nodes],
-      edges: [...row.graph.edges],
-    };
-    row.pageMentions = [...row.pageMentions];
+    const gated = acceptSafePending(this.toDraft(row));
+    row.graph = gated.graph;
+    row.pageMentions = gated.pageMentions;
     await this.drafts.save(row);
     return this.toDraft(row);
+  }
+
+  /** 发布前例外清单（P0 / 无依据 pending） */
+  async getPublishExceptions(platformId: string) {
+    const draft = await this.getDraft(platformId);
+    if (!draft) {
+      return {
+        blockingCount: 0,
+        nodes: [] as Array<{ id: string; title: string; reason: string }>,
+        edges: [] as Array<{ id: string; reason: string }>,
+      };
+    }
+    return this.formatPublishExceptions(draft);
   }
 
   async publish(
     platformId: string,
     publishedBy: string,
   ): Promise<PlatformKnowledgePackage> {
-    const draft = await this.drafts.findOne({ where: { platformId } });
-    if (!draft) throw new NotFoundException('尚无知识草稿可发布');
+    const draftRow = await this.drafts.findOne({ where: { platformId } });
+    if (!draftRow) throw new NotFoundException('尚无知识草稿可发布');
+
+    // 发布前再放行一轮安全项，减少宿主漏点「信任」
+    const gated = acceptSafePending(this.toDraft(draftRow));
+    draftRow.graph = gated.graph;
+    draftRow.pageMentions = gated.pageMentions;
+    await this.drafts.save(draftRow);
+
+    const draft = this.toDraft(draftRow);
+    const report = collectPublishExceptions(draft);
+    if (report.blockingCount > 0) {
+      const sample = report.blockingNodes
+        .slice(0, 5)
+        .map((n) => n.title)
+        .join('、');
+      throw new BadRequestException(
+        `仍有 ${report.blockingCount} 条例外未处理（P0 或无依据），无法发布` +
+          (sample ? `：${sample}${report.blockingNodes.length > 5 ? '…' : ''}` : ''),
+      );
+    }
 
     const acceptedNodes = draft.graph.nodes.filter(
       (n) => n.reviewStatus === 'accepted',
@@ -1172,7 +1430,25 @@ export class KnowledgeService implements OnModuleInit {
       }
     }
 
-    return applyAutoReview({ draft, chunksById, roleByDocId });
+    const reviewed = applyAutoReview({ draft, chunksById, roleByDocId });
+    // 例外门禁：非 P0 且有依据的剩余 pending 自动放行
+    return acceptSafePending(reviewed);
+  }
+
+  private formatPublishExceptions(draft: KnowledgeGraphDraft) {
+    const report = collectPublishExceptions(draft);
+    return {
+      blockingCount: report.blockingCount,
+      nodes: report.blockingNodes.map((n) => ({
+        id: n.id,
+        title: n.title,
+        reason: n.priority === 'P0' ? 'P0' : '无依据',
+      })),
+      edges: report.blockingEdges.map((e) => ({
+        id: e.id,
+        reason: 'P0',
+      })),
+    };
   }
 
   private async requireDocument(
@@ -1301,6 +1577,14 @@ function computeNeedsReextract(row: KnowledgeDocumentEntity): boolean {
 
 function uniq(values: string[]): string[] {
   return [...new Set(values)];
+}
+
+function hashShort(input: string): string {
+  let h = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    h = (h * 31 + input.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h).toString(36).slice(0, 6);
 }
 
 function dedupeMergedEdges(

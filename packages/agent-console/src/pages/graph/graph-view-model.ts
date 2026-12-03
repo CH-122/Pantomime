@@ -33,6 +33,8 @@ export interface GraphPolicy {
   focus: GraphFocus | null;
   layers: LayerVisibility;
   highlightScope: HighlightScope;
+  /** 仅显示需核对节点（及其 contains 祖先，便于定位） */
+  needsReviewOnly: boolean;
 }
 
 export interface GraphReveal {
@@ -67,6 +69,7 @@ export type GraphCommand =
   | { type: 'SetMode'; mode: GraphMode }
   | { type: 'SetLayer'; key: keyof LayerVisibility; on: boolean }
   | { type: 'SetHighlightScope'; scope: HighlightScope }
+  | { type: 'SetNeedsReviewOnly'; on: boolean }
   | { type: 'Select'; id: string | null }
   | { type: 'OpenMenu'; id: string; x: number; y: number }
   | { type: 'CloseMenu' }
@@ -91,6 +94,8 @@ export interface SceneNode {
   childShown: number;
   canExpand: boolean;
   visual: NodeVisual;
+  /** 草稿：pending / P0 / 缺摘录 */
+  needsReview: boolean;
 }
 
 export interface SceneEdge {
@@ -122,7 +127,19 @@ export const DEFAULT_POLICY: GraphPolicy = {
   focus: null,
   layers: { ...DEFAULT_LAYERS },
   highlightScope: 'both',
+  needsReviewOnly: false,
 };
+
+export function nodeNeedsReview(input: {
+  reviewStatus?: string;
+  priority?: string;
+  evidence?: Array<{ quote?: string }>;
+}): boolean {
+  if (input.reviewStatus === 'pending') return true;
+  if (input.priority === 'P0') return true;
+  const hasQuote = (input.evidence ?? []).some((e) => Boolean(e.quote?.trim()));
+  return !hasQuote;
+}
 
 export const REL_LABEL: Record<KnowledgeFeatureEdgeRel, string> = {
   contains: '包含',
@@ -414,11 +431,31 @@ export function reduceGraphView(
 ): GraphViewState {
   switch (cmd.type) {
     case 'HydrateReveal': {
-      const reveal = defaultReveal(cmd.source, state.policy);
+      const base = defaultReveal(cmd.source, state.policy);
+      const alive = (id: string) =>
+        cmd.source.featureById.has(id) ||
+        cmd.source.mentions.some((m) => m.id === id);
+      const ids = new Set(base.ids);
+      for (const id of state.reveal.ids) {
+        if (alive(id)) ids.add(id);
+      }
+      const expanded = new Set<string>();
+      for (const id of state.reveal.expanded) {
+        if (ids.has(id)) expanded.add(id);
+      }
+      for (const id of base.expanded) expanded.add(id);
+      const selectedId =
+        state.selection.selectedId && alive(state.selection.selectedId)
+          ? state.selection.selectedId
+          : null;
       return {
         ...state,
-        reveal,
-        selection: { selectedId: null, menu: null },
+        reveal: {
+          ids,
+          expanded,
+          seedIds: base.seedIds,
+        },
+        selection: { selectedId, menu: null },
       };
     }
     case 'SetMode': {
@@ -449,6 +486,15 @@ export function reduceGraphView(
         policy: { ...state.policy, highlightScope: cmd.scope },
         selection: { ...state.selection, menu: null },
       };
+    case 'SetNeedsReviewOnly': {
+      const policy = { ...state.policy, needsReviewOnly: cmd.on };
+      return {
+        ...state,
+        policy,
+        reveal: projectReveal(state.reveal, source, policy),
+        selection: { ...state.selection, menu: null },
+      };
+    }
     case 'Select':
       return {
         ...state,
@@ -671,11 +717,16 @@ export function deriveScene(
   const projected = projectReveal(reveal, source, policy);
   const allowed = allowedIds(source, policy);
   const seedSet = new Set(projected.seedIds);
+  const needsReviewKeep = policy.needsReviewOnly
+    ? collectNeedsReviewKeepSet(source)
+    : null;
 
   function isIdVisible(id: string): boolean {
     if (!projected.ids.has(id)) return false;
     if (allowed && !allowed.has(id)) return false;
-    return passLayer(id, source, policy.layers);
+    if (!passLayer(id, source, policy.layers)) return false;
+    if (needsReviewKeep && !needsReviewKeep.has(id)) return false;
+    return true;
   }
 
   function expandableKids(id: string): string[] {
@@ -737,6 +788,7 @@ export function deriveScene(
         childShown,
         canExpand: childShown < childTotal,
         visual,
+        needsReview: nodeNeedsReview(feature),
       });
       continue;
     }
@@ -763,6 +815,7 @@ export function deriveScene(
         childShown,
         canExpand: childShown < childTotal,
         visual,
+        needsReview: nodeNeedsReview(mention),
       });
     }
   }
@@ -902,4 +955,27 @@ function pickSeedModules(
     seedIds: pool.slice(0, Math.min(cap, pool.length)).map((n) => n.id),
     legacyFlat: true,
   };
+}
+
+function collectNeedsReviewKeepSet(source: GraphSource): Set<string> {
+  const keep = new Set<string>();
+  for (const f of source.features) {
+    if (!nodeNeedsReview(f)) continue;
+    keep.add(f.id);
+    let p = source.containsParentOf.get(f.id);
+    while (p) {
+      keep.add(p);
+      p = source.containsParentOf.get(p);
+    }
+  }
+  for (const m of source.mentions) {
+    if (!nodeNeedsReview(m)) continue;
+    keep.add(m.id);
+    let p = source.containsParentOf.get(m.id);
+    while (p) {
+      keep.add(p);
+      p = source.containsParentOf.get(p);
+    }
+  }
+  return keep;
 }

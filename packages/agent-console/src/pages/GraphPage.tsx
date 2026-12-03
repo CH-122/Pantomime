@@ -6,31 +6,35 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   Alert,
   Button,
   Card,
   Checkbox,
   Empty,
+  Input,
   Menu,
+  Modal,
   Segmented,
   Space,
   Spin,
   Tag,
   Typography,
+  message as antMessage,
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   AimOutlined,
   ApartmentOutlined,
-  AuditOutlined,
   CheckOutlined,
   BorderOutlined,
+  CloseOutlined,
   CompressOutlined,
+  DeleteOutlined,
   ExpandAltOutlined,
   NodeCollapseOutlined,
   NodeExpandOutlined,
+  PlusOutlined,
   ReloadOutlined,
   RollbackOutlined,
 } from '@ant-design/icons';
@@ -42,14 +46,22 @@ import {
   type NodeData,
 } from '@antv/g6';
 import type {
+  KnowledgeDocumentMeta,
   KnowledgeGraphDraft,
   PlatformKnowledgePackage,
 } from '@pantomime/agent-protocol';
 import type { ConnectedSystem } from '../context/SystemContext';
 import {
+  createKnowledgeDraftNode,
+  deleteKnowledgeDraftNode,
   getKnowledgeDraft,
   getPublishedKnowledge,
+  listKnowledgeDocuments,
 } from '../knowledgeApi';
+import {
+  GraphDraftNodePanel,
+  quickReviewNode,
+} from './graph/GraphDraftNodePanel';
 import {
   REL_COLOR,
   REL_LABEL,
@@ -72,7 +84,6 @@ import {
 const CLICK_DELAY_MS = 220;
 
 export function GraphPage({ system }: { system: ConnectedSystem }) {
-  const navigate = useNavigate();
   const containerRef = useRef<HTMLDivElement>(null);
   const graphRef = useRef<Graph | null>(null);
   const clickTimerRef = useRef<number | null>(null);
@@ -86,9 +97,11 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
   const [published, setPublished] = useState<PlatformKnowledgePackage | null>(
     null,
   );
+  const [docs, setDocs] = useState<KnowledgeDocumentMeta[]>([]);
   const [dataReady, setDataReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<GraphViewState>(initialViewState);
+  const [editBusy, setEditBusy] = useState(false);
 
   const handlersRef = useRef({
     onSelect: (_id: string) => {},
@@ -109,13 +122,15 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
     setDataReady(false);
     (async () => {
       try {
-        const [d, p] = await Promise.all([
+        const [d, p, docList] = await Promise.all([
           getKnowledgeDraft(system.id),
           getPublishedKnowledge(system.id),
+          listKnowledgeDocuments(system.id).catch(() => []),
         ]);
         if (cancelled) return;
         setDraft(d);
         setPublished(p);
+        setDocs(docList);
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : String(err));
@@ -147,8 +162,12 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
 
   const sourceKey = useMemo(() => {
     if (!source) return '';
-    return `${view.policy.mode}|${source.features.length}|${source.edges.length}|${source.seedModuleIds.join(',')}`;
-  }, [source, view.policy.mode]);
+    const stamp =
+      view.policy.mode === 'draft'
+        ? (draft?.updatedAt ?? '')
+        : (published?.publishedAt ?? '');
+    return `${view.policy.mode}|${stamp}|${source.features.length}|${source.edges.length}|${source.seedModuleIds.join(',')}`;
+  }, [source, view.policy.mode, draft?.updatedAt, published?.publishedAt]);
 
   const sourceKeyRef = useRef('');
   useEffect(() => {
@@ -346,14 +365,19 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
             return '#69b1ff';
           },
           stroke: (d: NodeData) => {
-            const visual = sceneNode(d)?.visual ?? 'normal';
+            const data = sceneNode(d);
+            const visual = data?.visual ?? 'normal';
             if (visual === 'selected') return '#003eb3';
             if (visual === 'path') return '#d46b08';
+            if (data?.needsReview) return '#fa8c16';
             return '#ffffff';
           },
           lineWidth: (d: NodeData) => {
-            const visual = sceneNode(d)?.visual;
-            return visual === 'selected' || visual === 'path' ? 3 : 2;
+            const data = sceneNode(d);
+            const visual = data?.visual;
+            if (visual === 'selected' || visual === 'path') return 3;
+            if (data?.needsReview) return 3;
+            return 2;
           },
           opacity: (d: NodeData) =>
             sceneNode(d)?.visual === 'dim' ? 0.22 : 1,
@@ -519,6 +543,13 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
   }, [structureKey, canMountGraph]);
 
   const highlightKey = `${view.selection.selectedId ?? ''}:${view.policy.highlightScope}`;
+  const reviewStyleKey = useMemo(
+    () =>
+      scene.nodes
+        .map((n) => `${n.id}:${n.needsReview}:${n.reviewStatus}:${n.visual}`)
+        .join('|'),
+    [scene.nodes],
+  );
   const lastStructureForStyleRef = useRef(structureKey);
   useEffect(() => {
     if (!canMountGraph) return;
@@ -543,11 +574,73 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
       if (edgeUpdates.length) await g.updateEdgeData(edgeUpdates);
       await g.draw();
     })();
-  }, [highlightKey, canMountGraph, structureKey, view.selection.selectedId]);
+  }, [
+    highlightKey,
+    reviewStyleKey,
+    canMountGraph,
+    structureKey,
+    view.selection.selectedId,
+  ]);
 
   const { policy, selection } = view;
   const focus = policy.focus;
   const layers = policy.layers;
+
+  function applyDraft(next: KnowledgeGraphDraft) {
+    setDraft(next);
+    if (
+      selection.selectedId &&
+      !next.graph.nodes.some((n) => n.id === selection.selectedId)
+    ) {
+      dispatch({ type: 'Select', id: null });
+    }
+  }
+
+  function openAddRootModule() {
+    let title = '';
+    let summary = '';
+    Modal.confirm({
+      title: '新增模块',
+      content: (
+        <Space direction="vertical" className="w-full mt-12px">
+          <Input
+            placeholder="模块标题"
+            onChange={(e) => {
+              title = e.target.value;
+            }}
+          />
+          <Input.TextArea
+            placeholder="摘要（可选）"
+            rows={3}
+            onChange={(e) => {
+              summary = e.target.value;
+            }}
+          />
+        </Space>
+      ),
+      onOk: async () => {
+        if (!title.trim()) {
+          antMessage.warning('请填写标题');
+          throw new Error('title');
+        }
+        setEditBusy(true);
+        try {
+          const next = await createKnowledgeDraftNode(system.id, {
+            kind: 'module',
+            title: title.trim(),
+            summary: summary.trim() || undefined,
+          });
+          applyDraft(next);
+          antMessage.success('已新增模块');
+        } catch (err) {
+          antMessage.error(err instanceof Error ? err.message : String(err));
+          throw err;
+        } finally {
+          setEditBusy(false);
+        }
+      },
+    });
+  }
   const selectedId = selection.selectedId;
   const menu = selection.menu;
 
@@ -711,6 +804,43 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
           icon: <CompressOutlined />,
           label: '定位到此节点',
         },
+        ...(policy.mode === 'draft' && menuNode
+          ? [
+              { type: 'divider' as const },
+              menuNode.reviewStatus === 'accepted'
+                ? {
+                    key: 'reopen',
+                    icon: <RollbackOutlined />,
+                    label: '改回待审',
+                  }
+                : {
+                    key: 'accept',
+                    icon: <CheckOutlined />,
+                    label: '接受',
+                  },
+              {
+                key: 'reject',
+                icon: <CloseOutlined />,
+                label: '拒绝',
+                disabled: menuNode.reviewStatus === 'rejected',
+              },
+              ...(menuKind === 'module' || menuKind === 'page'
+                ? [
+                    {
+                      key: 'add-child',
+                      icon: <PlusOutlined />,
+                      label: '加子节点',
+                    },
+                  ]
+                : []),
+              {
+                key: 'delete',
+                icon: <DeleteOutlined />,
+                label: '删除节点',
+                danger: true,
+              },
+            ]
+          : []),
         { type: 'divider' as const },
         {
           key: 'hl-up',
@@ -751,6 +881,90 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
       fitToNode(id);
       return;
     }
+    if (
+      info.key === 'accept' ||
+      info.key === 'reject' ||
+      info.key === 'reopen'
+    ) {
+      const status =
+        info.key === 'accept'
+          ? 'accepted'
+          : info.key === 'reject'
+            ? 'rejected'
+            : 'pending';
+      setEditBusy(true);
+      void quickReviewNode(system.id, id, status)
+        .then((next) => {
+          applyDraft(next);
+          antMessage.success(
+            status === 'accepted'
+              ? '已接受'
+              : status === 'rejected'
+                ? '已拒绝'
+                : '已改回待审',
+          );
+        })
+        .catch((err) =>
+          antMessage.error(err instanceof Error ? err.message : String(err)),
+        )
+        .finally(() => setEditBusy(false));
+      dispatch({ type: 'CloseMenu' });
+      return;
+    }
+    if (info.key === 'add-child' && menuNode) {
+      dispatch({ type: 'CloseMenu' });
+      const kind = menuKind === 'module' ? 'page' : 'feature';
+      let title = '';
+      Modal.confirm({
+        title: `在「${menuNode.title}」下加${kind === 'page' ? '页面' : '功能'}`,
+        content: (
+          <Input
+            className="mt-12px"
+            placeholder="标题"
+            onChange={(e) => {
+              title = e.target.value;
+            }}
+          />
+        ),
+        onOk: async () => {
+          if (!title.trim()) {
+            antMessage.warning('请填写标题');
+            throw new Error('title');
+          }
+          setEditBusy(true);
+          try {
+            const next = await createKnowledgeDraftNode(system.id, {
+              kind,
+              title: title.trim(),
+              parentId: menuNode.id,
+            });
+            applyDraft(next);
+            antMessage.success('已新增');
+          } finally {
+            setEditBusy(false);
+          }
+        },
+      });
+      return;
+    }
+    if (info.key === 'delete' && menuNode) {
+      dispatch({ type: 'CloseMenu' });
+      Modal.confirm({
+        title: `删除「${menuNode.title}」？`,
+        okType: 'danger',
+        onOk: async () => {
+          setEditBusy(true);
+          try {
+            const next = await deleteKnowledgeDraftNode(system.id, menuNode.id);
+            applyDraft(next);
+            antMessage.success('已删除');
+          } finally {
+            setEditBusy(false);
+          }
+        },
+      });
+      return;
+    }
     if (info.key === 'hl-up') {
       dispatch({ type: 'SetHighlightScope', scope: 'upstream' });
       dispatch({ type: 'FitNode', id });
@@ -787,7 +1001,7 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
             图谱 <Tag color="blue">{system.name}</Tag>
           </Typography.Title>
           <Typography.Text type="secondary" className="text-13px">
-            顶栏控制层级与展开；右键节点聚焦 / 高亮。取消聚焦保留已展开，「重置视图」才回首屏。
+            日常主路径是文档「例外→发布」；本页为逃生舱。橙边=例外候选；面板可改结构/校对来源。
           </Typography.Text>
         </div>
         <Space wrap size={8}>
@@ -819,6 +1033,28 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
           >
             功能
           </Checkbox>
+          {policy.mode === 'draft' ? (
+            <Checkbox
+              checked={policy.needsReviewOnly}
+              onChange={(e) =>
+                dispatch({
+                  type: 'SetNeedsReviewOnly',
+                  on: e.target.checked,
+                })
+              }
+            >
+              仅需核对
+            </Checkbox>
+          ) : null}
+          {policy.mode === 'draft' ? (
+            <Button
+              icon={<PlusOutlined />}
+              disabled={editBusy || !draft}
+              onClick={openAddRootModule}
+            >
+              加模块
+            </Button>
+          ) : null}
           <Button
             icon={<NodeExpandOutlined />}
             onClick={() => dispatch({ type: 'ExpandAll' })}
@@ -975,31 +1211,78 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
             }
           >
             {selectedPage ? (
-              <SidebarDetail
-                code={selectedPage.featureId}
-                kindTag={<Tag color="cyan">页面</Tag>}
-                priority={selectedPage.priority}
-                reviewStatus={selectedPage.reviewStatus}
-                summary={selectedPage.summary}
-                routes={selectedPage.routes}
-                focusActive={focus?.kind === 'page' && focus.id === selectedPage.id}
-                focusLabel="仅看此页"
-                onToggleFocus={() => toggleFocus('page', selectedPage.id)}
-                canExpand={canExpand}
-                expandRemain={childCount - shownCount}
-                onExpand={() => dispatch({ type: 'Expand', id: selectedPage.id })}
-                focusEdges={focusEdges}
-                mode={policy.mode}
-                upstreamIds={[...scene.upstreamIds].filter(
-                  (id) => id !== selectedPage.id,
-                )}
-                downstreamIds={[...scene.downstreamIds].filter(
-                  (id) => id !== selectedPage.id,
-                )}
-                titleOf={(id) => (source ? resolveTitle(source, id) : id)}
-                onJump={jumpTo}
-                focusAllowedIds={focusAllowed}
-              />
+              policy.mode === 'draft' && draft ? (
+                <Space direction="vertical" className="w-full" size={12}>
+                  <Button
+                    icon={<AimOutlined />}
+                    type={
+                      focus?.kind === 'page' && focus.id === selectedPage.id
+                        ? 'primary'
+                        : 'default'
+                    }
+                    onClick={() => toggleFocus('page', selectedPage.id)}
+                  >
+                    {focus?.kind === 'page' && focus.id === selectedPage.id
+                      ? '取消仅看此页'
+                      : '仅看此页'}
+                  </Button>
+                  <GraphDraftNodePanel
+                    platformId={system.id}
+                    draft={draft}
+                    node={selectedPage}
+                    docs={docs}
+                    busy={editBusy}
+                    onBusy={setEditBusy}
+                    onDraft={applyDraft}
+                  />
+                  {canExpand ? (
+                    <Button
+                      type="primary"
+                      icon={<ExpandAltOutlined />}
+                      onClick={() =>
+                        dispatch({ type: 'Expand', id: selectedPage.id })
+                      }
+                    >
+                      展开剩余子节点（{childCount - shownCount}）
+                    </Button>
+                  ) : null}
+                  <FocusEdgeList
+                    rows={focusEdges}
+                    mode={policy.mode}
+                    onJump={jumpTo}
+                  />
+                </Space>
+              ) : (
+                <SidebarDetail
+                  code={selectedPage.featureId}
+                  kindTag={<Tag color="cyan">页面</Tag>}
+                  priority={selectedPage.priority}
+                  reviewStatus={selectedPage.reviewStatus}
+                  summary={selectedPage.summary}
+                  routes={selectedPage.routes}
+                  focusActive={
+                    focus?.kind === 'page' && focus.id === selectedPage.id
+                  }
+                  focusLabel="仅看此页"
+                  onToggleFocus={() => toggleFocus('page', selectedPage.id)}
+                  canExpand={canExpand}
+                  expandRemain={childCount - shownCount}
+                  onExpand={() =>
+                    dispatch({ type: 'Expand', id: selectedPage.id })
+                  }
+                  focusEdges={focusEdges}
+                  mode={policy.mode}
+                  upstreamIds={[...scene.upstreamIds].filter(
+                    (id) => id !== selectedPage.id,
+                  )}
+                  downstreamIds={[...scene.downstreamIds].filter(
+                    (id) => id !== selectedPage.id,
+                  )}
+                  titleOf={(id) => (source ? resolveTitle(source, id) : id)}
+                  onJump={jumpTo}
+                  focusAllowedIds={focusAllowed}
+                />
+              )
             ) : selectedMention ? (
               <SidebarDetail
                 code={selectedMention.id}
@@ -1050,22 +1333,6 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
               </Space>
             ) : (
               <Space direction="vertical" className="w-full" size={12}>
-                <Typography.Text code>
-                  {selectedModuleOrFeature.featureId}
-                </Typography.Text>
-                <Space wrap>
-                  <Tag
-                    color={
-                      selectedKind === 'module' ? 'blue' : 'processing'
-                    }
-                  >
-                    {selectedKind === 'module' ? '模块' : '功能'}
-                  </Tag>
-                  <Tag>{selectedModuleOrFeature.priority}</Tag>
-                  <Tag>
-                    {reviewLabel(selectedModuleOrFeature.reviewStatus)}
-                  </Tag>
-                </Space>
                 {selectedKind === 'module' ? (
                   <Button
                     icon={<AimOutlined />}
@@ -1085,24 +1352,41 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
                       : '仅看此模块'}
                   </Button>
                 ) : null}
-                {selectedModuleOrFeature.summary ? (
-                  <Typography.Paragraph className="mb-0! text-13px!">
-                    {selectedModuleOrFeature.summary}
-                  </Typography.Paragraph>
-                ) : null}
-                {policy.mode === 'draft' &&
-                selectedModuleOrFeature.reviewStatus !== 'rejected' ? (
-                  <Button
-                    icon={<AuditOutlined />}
-                    onClick={() => {
-                      navigate(
-                        `/systems/${encodeURIComponent(system.id)}/requirements?step=review&reviewNode=${encodeURIComponent(selectedModuleOrFeature.id)}`,
-                      );
-                    }}
-                  >
-                    去审阅
-                  </Button>
-                ) : null}
+                {policy.mode === 'draft' && draft ? (
+                  <GraphDraftNodePanel
+                    platformId={system.id}
+                    draft={draft}
+                    node={selectedModuleOrFeature}
+                    docs={docs}
+                    busy={editBusy}
+                    onBusy={setEditBusy}
+                    onDraft={applyDraft}
+                  />
+                ) : (
+                  <>
+                    <Typography.Text code>
+                      {selectedModuleOrFeature.featureId}
+                    </Typography.Text>
+                    <Space wrap>
+                      <Tag
+                        color={
+                          selectedKind === 'module' ? 'blue' : 'processing'
+                        }
+                      >
+                        {selectedKind === 'module' ? '模块' : '功能'}
+                      </Tag>
+                      <Tag>{selectedModuleOrFeature.priority}</Tag>
+                      <Tag>
+                        {reviewLabel(selectedModuleOrFeature.reviewStatus)}
+                      </Tag>
+                    </Space>
+                    {selectedModuleOrFeature.summary ? (
+                      <Typography.Paragraph className="mb-0! text-13px!">
+                        {selectedModuleOrFeature.summary}
+                      </Typography.Paragraph>
+                    ) : null}
+                  </>
+                )}
                 {canExpand ? (
                   <Button
                     type="primary"

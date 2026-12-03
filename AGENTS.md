@@ -11,7 +11,7 @@
    评估输出至少包含：
    - **好的点**：目标是否清晰、边界是否合理、与现有能力/终局是否契合
    - **不合理 / 风险点**：范围过大、与 MVP 或架构约束冲突、协议/运行时耦合不当、运维或复杂度成本等
-   - **建议**：推荐做法 + 必要时 1～2 个备选（含取舍）；可建议一期 / 二期拆分
+   - **建议**：推荐做法 + 必要时 1～2 个备选（含取舍）；
    - **待确认问题**：关键歧义问清后再实现
 
    用户明确说「按这个做 / 开始实现 / 不用再评估」后，才可进入实现；较大行为变更仍应先补/更新 `docs/superpowers/specs/`。
@@ -38,12 +38,12 @@ Pantomime/
 └── docker-compose.yml
 ```
 
-| 包 | 改动时优先看 |
-|----|-------------|
-| protocol | `libs/agent-protocol/src/{snapshot,runtime,manifest,graph}.ts` |
-| sdk | `libs/agent-sdk/src/index.ts`、`mountAgentWidget.ts`、`AgentWidget.ts` |
-| server | `packages/agent-server/src/{runtime,governance,llm}/` |
-| console | `packages/agent-console/src/pages/`、`api.ts` |
+| 包       | 改动时优先看                                                           |
+| -------- | ---------------------------------------------------------------------- |
+| protocol | `libs/agent-protocol/src/{snapshot,runtime,manifest,graph}.ts`         |
+| sdk      | `libs/agent-sdk/src/index.ts`、`mountAgentWidget.ts`、`AgentWidget.ts` |
+| server   | `packages/agent-server/src/{runtime,governance,llm}/`                  |
+| console  | `packages/agent-console/src/pages/`、`api.ts`                          |
 
 **构建顺序（必须遵守）：** protocol → server → console → sdk（根目录 `pnpm build` 已按此顺序）。
 
@@ -53,17 +53,17 @@ Pantomime/
 - 配置：`cp .env.example .env`，按需改 `DATABASE_URL` / `REDIS_URL` / `OPENAI_*`
 - **`REDIS_URL` 必填**（跨页 checkpoint / 对话摘要缓存）；未配置或连不上则 server 启动失败
 
-| 命令 | 用途 |
-|------|------|
-| `pnpm install` | 安装 |
-| `pnpm build` | 全量有序构建 |
-| `pnpm dev:server` | Nest 热更新，默认 `:8787` |
-| `pnpm dev:console` | 管理台 `:8788`（依赖 server） |
-| `pnpm dev:sdk` | SDK watch 构建 |
-| `pnpm dev:sdk-demo` | SDK 演示页约 `:8790` |
-| `pnpm smoke:publish` | 健康检查 → 草稿 → 发布 |
-| `pnpm smoke:chat` | `/v1/chat/sync` 冒烟（先跑 publish） |
-| `docker compose up -d --build` | postgres + redis + server |
+| 命令                           | 用途                                 |
+| ------------------------------ | ------------------------------------ |
+| `pnpm install`                 | 安装                                 |
+| `pnpm build`                   | 全量有序构建                         |
+| `pnpm dev:server`              | Nest 热更新，默认 `:8787`            |
+| `pnpm dev:console`             | 管理台 `:8788`（依赖 server）        |
+| `pnpm dev:sdk`                 | SDK watch 构建                       |
+| `pnpm dev:sdk-demo`            | SDK 演示页约 `:8790`                 |
+| `pnpm smoke:publish`           | 健康检查 → 草稿 → 发布               |
+| `pnpm smoke:chat`              | `/v1/chat/sync` 冒烟（先跑 publish） |
+| `docker compose up -d --build` | postgres + redis + server            |
 
 单包：`pnpm --filter @pantomime/<pkg> build` / `typecheck`。
 
@@ -74,9 +74,9 @@ Pantomime/
 1. **协议先行**  
    跨包契约只放在 `@pantomime/agent-protocol`。改 `PageSnapshot` / `RuntimeDecision` / `ChatRequest` 等先改 protocol，再 `pnpm --filter @pantomime/agent-protocol build`，再编译依赖方。
 
-2. **SDK 对宿主零 React 依赖**  
-   - Vite 库构建内联 React；宿主引用 **`libs/agent-sdk/dist/agent-sdk.js`**。  
-   - **禁止**让宿主 alias 到 `libs/agent-sdk/src`（会强迫宿主装 React）。  
+2. **SDK 对宿主零 React 依赖**
+   - Vite 库构建内联 React；宿主引用 **`libs/agent-sdk/dist/agent-sdk.js`**。
+   - **禁止**让宿主 alias 到 `libs/agent-sdk/src`（会强迫宿主装 React）。
    - Widget 用 Shadow DOM + 内联 CSS；`AgentWidget` 用 `createElement`（避免宿主 JSX 插件干扰）。
 
 3. **观察—行动闭环**  
@@ -92,11 +92,11 @@ Pantomime/
 6. **Redis**  
    Checkpoint 与对话摘要缓存只走 Redis（`packages/agent-server/src/kv/`）。无进程内 Map 回退。
 
-6. **MVP 不做**  
+7. **MVP 不做**  
    向量 RAG、为 Server 再引入 Fastify/Hono、治理台/Widget 用 Vue（宿主可为 Vue，只挂 React 根）。  
    Console 侧**平台知识库 / IA 图谱**已在做（非 Runtime 知识图谱引擎）；**禁止**做成扁平「能力词云」。
 
-7. **知识图谱方向（勿走偏）**  
+8. **知识图谱方向（勿走偏）**  
    目标本体已锁定：**Platform → Module → Page → Feature**，模块间关系 + Page 路由（先弱 `hintedPath`，后 verified grounding）。  
    校验/分支规则、控件、基建 **不成节点**（写入所属节点 summary/evidence）。  
    大系统禁止「逐 Feature 人肉全量审」；自动审须可回源（quote + 文档）。  
@@ -104,14 +104,14 @@ Pantomime/
 
 ## 运行时决策（节选）
 
-| `decision.type` | 含义 |
-|-----------------|------|
-| `act` | 执行一步页面操作 |
-| `enrich` | 客户端深扫后重发 |
-| `answer` / `ask` | 回答或追问 |
-| `done` | 本轮结束 |
-| `execute` | 兼容 v1：整段 Manifest 步骤 |
-| `refuse` | 拒绝执行 |
+| `decision.type`  | 含义                        |
+| ---------------- | --------------------------- |
+| `act`            | 执行一步页面操作            |
+| `enrich`         | 客户端深扫后重发            |
+| `answer` / `ask` | 回答或追问                  |
+| `done`           | 本轮结束                    |
+| `execute`        | 兼容 v1：整段 Manifest 步骤 |
+| `refuse`         | 拒绝执行                    |
 
 流式：`POST /v1/chat`（Widget）。同步/冒烟：`POST /v1/chat/sync`。
 
@@ -125,15 +125,15 @@ Pantomime/
 
 ## 改哪里先想清楚
 
-| 意图 | 落点 |
-|------|------|
-| 新增/改决策类型或快照字段 | `libs/agent-protocol` → server + sdk |
-| 扫描 / 执行 / 悬浮球交互 | `libs/agent-sdk` |
-| Chat 编排、LLM、enrich 启发式 | `packages/agent-server/src/{runtime,llm}` |
-| 草稿/发布 Manifest | `packages/agent-server/src/governance` + console Manifest 页 |
-| 平台知识库 / IA 图谱 | 先读 `docs/superpowers/specs/2026-12-02-knowledge-ia-graph-direction.md`；协议 `knowledge.ts` → `packages/agent-server/src/knowledge/` + console 文档/图谱页 |
-| 表结构 | `db/init/*.sql`（并同步 Entity） |
-| 行为设计说明 | `docs/superpowers/specs/`（大改先补/更新 spec） |
+| 意图                          | 落点                                                                                                                                                         |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 新增/改决策类型或快照字段     | `libs/agent-protocol` → server + sdk                                                                                                                         |
+| 扫描 / 执行 / 悬浮球交互      | `libs/agent-sdk`                                                                                                                                             |
+| Chat 编排、LLM、enrich 启发式 | `packages/agent-server/src/{runtime,llm}`                                                                                                                    |
+| 草稿/发布 Manifest            | `packages/agent-server/src/governance` + console Manifest 页                                                                                                 |
+| 平台知识库 / IA 图谱          | 先读 `docs/superpowers/specs/2026-12-02-knowledge-ia-graph-direction.md`；协议 `knowledge.ts` → `packages/agent-server/src/knowledge/` + console 文档/图谱页 |
+| 表结构                        | `db/init/*.sql`（并同步 Entity）                                                                                                                             |
+| 行为设计说明                  | `docs/superpowers/specs/`（大改先补/更新 spec）                                                                                                              |
 
 ## 常见坑
 

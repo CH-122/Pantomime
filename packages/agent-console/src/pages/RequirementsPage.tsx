@@ -124,25 +124,26 @@ const REVIEW_SECTION_OPTIONS: Array<{
   label: string;
 }> = [
   { value: 'skeleton', label: '骨架' },
-  { value: 'anomaly', label: '异常' },
+  { value: 'anomaly', label: '例外' },
   { value: 'features', label: '功能待审' },
   { value: 'auto_spot', label: '自动过抽检' },
 ];
 
 const REVIEW_SECTION_HINT: Record<ReviewSection, string> = {
   skeleton:
-    '默认主路径：只审模块 / 页面骨架。建议先点「Agent 回源审阅」再人工看剩余项。',
+    '可选：核对模块/页面骨架。安全项已自动放行；无例外时可直接去发布。',
   anomaly:
-    '仅看冲突（P0）等确需人判的问题。缺摘录项可先跑 Agent 回源；废弃页面提及会被自动拒绝。',
-  features: '熟手可跳过；功能点默认应由自动审消化。可用「信任非 P0」一键放行。',
-  auto_spot: '机检 / Agent 已自动接受的节点，抽检后退回即可。',
+    '主路径：仅处理 P0 / 无依据等例外。可先「Agent 回源」再人工处理；处理完即可发布。',
+  features:
+    '非主路径。安全 Feature 已自动接受；需改结构请到图谱高级编辑。',
+  auto_spot: '抽查自动接受项；有问题可退回拒绝。',
 };
 
 type DocsStep = 'docs' | 'review' | 'publish';
 
 const DOCS_STEPS: Array<{ key: DocsStep; title: string }> = [
   { key: 'docs', title: '文档' },
-  { key: 'review', title: '审阅' },
+  { key: 'review', title: '例外' },
   { key: 'publish', title: '发布' },
 ];
 
@@ -217,7 +218,7 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
     null,
   );
   const [hintEditValue, setHintEditValue] = useState('');
-  const [reviewSection, setReviewSection] = useState<ReviewSection>('skeleton');
+  const [reviewSection, setReviewSection] = useState<ReviewSection>('anomaly');
   const [impactDoc, setImpactDoc] = useState<KnowledgeDocumentMeta | null>(
     null,
   );
@@ -304,34 +305,6 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
     }, 2500);
     return () => window.clearInterval(t);
   }, [docs, refresh]);
-
-  const pendingCounts = useMemo(() => {
-    const counts: Record<KnowledgePriority, number> = {
-      P0: 0,
-      P1: 0,
-      P2: 0,
-      P3: 0,
-    };
-    if (!draft) return counts;
-    for (const n of draft.graph.nodes) {
-      if (n.reviewStatus !== 'pending') continue;
-      if (!matchesDocumentFilter(n.sourceDocumentIds)) continue;
-      counts[n.priority] += 1;
-    }
-    for (const e of draft.graph.edges) {
-      if (e.reviewStatus !== 'pending') continue;
-      if (!matchesDocumentFilter(e.sourceDocumentIds)) continue;
-      counts[e.priority] += 1;
-    }
-    for (const m of draft.pageMentions) {
-      if (m.reviewStatus !== 'pending') continue;
-      if (!matchesDocumentFilter(m.sourceDocumentIds)) continue;
-      counts[m.priority] += 1;
-    }
-    return counts;
-    // matchesDocumentFilter closes over filterDocumentId
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft, filterDocumentId]);
 
   const nodeByRef = useMemo(() => {
     const map = new Map<string, KnowledgeGraphFeatureNode>();
@@ -627,9 +600,9 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
   }, [docs, docRoleFilter]);
 
   const stepHint: Record<DocsStep, string> = {
-    docs: '上传并等待解析抽取完成后，再到「审阅」。',
-    review: '先过骨架与异常，再在「功能待审」按档处理；自动过项可抽检退回。',
-    publish: '确认 accepted 后手动发布知识包。',
+    docs: '上传并等待抽取；安全项会自动放行，只需处理少数例外后发布。',
+    review: '只处理 P0 / 无依据例外；其余已自动接受。',
+    publish: '无例外即可发布；有例外时须先处理完。',
   };
 
   function openUploadModal(file: File) {
@@ -726,14 +699,27 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
     try {
       const next = await trustNonP0Knowledge(system.id);
       setDraft(next);
-      antMessage.success('已接受全部非 P0 待审项（废弃页面提及已拒绝）');
-      setReviewSection('skeleton');
+      antMessage.success('已放行安全项（P0 / 无依据仍保留为例外）');
+      setReviewSection('anomaly');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   }
+
+  const exceptionCount = useMemo(() => {
+    if (!draft) return 0;
+    let n = 0;
+    for (const node of draft.graph.nodes) {
+      if (node.reviewStatus !== 'pending') continue;
+      if (node.priority === 'P0' || !hasEvidenceQuote(node.evidence)) n += 1;
+    }
+    for (const e of draft.graph.edges) {
+      if (e.reviewStatus === 'pending' && e.priority === 'P0') n += 1;
+    }
+    return n;
+  }, [draft]);
 
   async function batch(reviewStatus: KnowledgeReviewStatus) {
     setBusy(true);
@@ -755,12 +741,17 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
   }
 
   async function onPublish() {
+    if (exceptionCount > 0) {
+      antMessage.warning(
+        `仍有 ${exceptionCount} 条例外（P0 或无依据），请先在「例外」步处理`,
+      );
+      setActiveStep('review');
+      setReviewSection('anomaly');
+      return;
+    }
     const ok = await confirmAction({
       title: '确认发布？',
-      content:
-        pendingCounts.P0 > 0
-          ? `仍有 ${pendingCounts.P0} 条 P0 未处理。正式版仅含已接受项，确定继续发布？`
-          : '将发布当前草稿中全部已接受的功能与关系。',
+      content: '将发布当前已接受的知识（安全项已自动放行）。',
       okText: '发布',
     });
     if (!ok) return;
@@ -1067,7 +1058,7 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
               icon={<CheckOutlined />}
               onClick={() => void trustNonP0()}
             >
-              信任非 P0
+              放行安全项
             </Button>
             {reviewSection === 'features' ? (
               <>
@@ -1101,7 +1092,7 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
           <Button
             type="primary"
             icon={<SendOutlined />}
-            disabled={busy || !draft}
+            disabled={busy || !draft || exceptionCount > 0}
             loading={busy}
             onClick={() => void onPublish()}
           >
@@ -1489,16 +1480,42 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
       {activeStep === 'publish' ? (
         <div className="p-16px rounded-8px border border-line bg-#fafbfc w-full">
           <Space direction="vertical" size={10} className="w-full">
+            {exceptionCount > 0 ? (
+              <Alert
+                type="warning"
+                showIcon
+                message={`仍有 ${exceptionCount} 条例外（P0 或无依据），发布已禁用`}
+                action={
+                  <Button
+                    size="small"
+                    onClick={() => {
+                      setActiveStep('review');
+                      setReviewSection('anomaly');
+                    }}
+                  >
+                    去处理例外
+                  </Button>
+                }
+              />
+            ) : (
+              <Alert
+                type="success"
+                showIcon
+                message="无发布例外，可以发布知识包"
+              />
+            )}
             <Typography.Text>
-              待审 {pendingTotal} · 已接受 {acceptedTotal} · 已拒绝{' '}
+              例外 {exceptionCount} · 已接受 {acceptedTotal} · 已拒绝{' '}
               {rejectedTotal}
+              {pendingTotal > exceptionCount
+                ? ` · 其他待审 ${pendingTotal - exceptionCount}（发布前会自动放行安全项）`
+                : ''}
             </Typography.Text>
             <Typography.Text type="secondary" className="text-13px">
-              统计含节点、关系边与页面提及
+              正式包仅含 accepted。日常无需逐条审 Feature；图谱编辑仅作逃生舱。
               {mentionPending > 0
-                ? `（其中页面提及待审 ${mentionPending}）`
+                ? `（页面提及待审 ${mentionPending}，不挡发布）`
                 : ''}
-              。发布仅包含 accepted 项。
             </Typography.Text>
           </Space>
         </div>

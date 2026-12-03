@@ -155,6 +155,91 @@ export class KnowledgeController {
     return this.knowledge.getDraft(platformId);
   }
 
+  /** 图谱编辑：新建节点 */
+  @Post('draft/nodes')
+  createDraftNode(
+    @Param('platformId') platformId: string,
+    @Body()
+    body: {
+      kind?: string;
+      title?: string;
+      summary?: string;
+      parentId?: string;
+      hintedPath?: string;
+    },
+  ) {
+    const kind = body?.kind;
+    if (kind !== 'module' && kind !== 'page' && kind !== 'feature') {
+      throw new BadRequestException('kind must be module|page|feature');
+    }
+    if (!body?.title?.trim()) {
+      throw new BadRequestException('title required');
+    }
+    return this.knowledge.createDraftNode(platformId, {
+      kind,
+      title: body.title,
+      summary: body.summary,
+      parentId: body.parentId,
+      hintedPath: body.hintedPath,
+    });
+  }
+
+  /** 图谱编辑：改节点字段 / 重挂父级 */
+  @Patch('draft/nodes/:nodeId')
+  patchDraftNode(
+    @Param('platformId') platformId: string,
+    @Param('nodeId') nodeId: string,
+    @Body()
+    body: {
+      title?: string;
+      summary?: string | null;
+      hintedPath?: string | null;
+      parentId?: string | null;
+    },
+  ) {
+    return this.knowledge.patchDraftNode(platformId, nodeId, body ?? {});
+  }
+
+  @Delete('draft/nodes/:nodeId')
+  deleteDraftNode(
+    @Param('platformId') platformId: string,
+    @Param('nodeId') nodeId: string,
+  ) {
+    return this.knowledge.deleteDraftNode(platformId, nodeId);
+  }
+
+  @Post('draft/edges')
+  createDraftEdge(
+    @Param('platformId') platformId: string,
+    @Body() body: { from?: string; to?: string; rel?: string },
+  ) {
+    if (!body?.from || !body?.to || !body?.rel) {
+      throw new BadRequestException('from / to / rel required');
+    }
+    const rel = body.rel;
+    if (
+      rel !== 'contains' &&
+      rel !== 'depends_on' &&
+      rel !== 'prerequisite' &&
+      rel !== 'related'
+    ) {
+      throw new BadRequestException('非法 rel');
+    }
+    return this.knowledge.createDraftEdge(platformId, {
+      from: body.from,
+      to: body.to,
+      rel,
+    });
+  }
+
+  @Delete('draft/edges/:edgeId')
+  deleteDraftEdge(
+    @Param('platformId') platformId: string,
+    @Param('edgeId') edgeId: string,
+  ) {
+    return this.knowledge.deleteDraftEdge(platformId, edgeId);
+  }
+
   /** 近重复功能归并（先清孤儿来源，再归并；冲突升 P0） */
   @Post('draft/consolidate')
   consolidateDraft(@Param('platformId') platformId: string) {
@@ -173,10 +258,16 @@ export class KnowledgeController {
     return this.knowledge.runAgentReview(platformId);
   }
 
-  /** 一键信任全部非 P0 待审节点/边；废弃 pageMentions 标拒绝 */
+  /** 放行安全项（例外门禁：非 P0 且有依据） */
   @Post('draft/trust-non-p0')
   trustNonP0(@Param('platformId') platformId: string) {
     return this.knowledge.trustNonP0Pending(platformId);
+  }
+
+  /** 发布例外清单：P0 / 无依据 pending */
+  @Get('draft/exceptions')
+  getPublishExceptions(@Param('platformId') platformId: string) {
+    return this.knowledge.getPublishExceptions(platformId);
   }
 
   /** 人工合并节点：保留 keepNodeId，吸收 absorbNodeIds（边重映射） */

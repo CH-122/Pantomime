@@ -152,6 +152,69 @@ export function getKnowledgeDraft(platformId: string) {
   );
 }
 
+export function createKnowledgeDraftNode(
+  platformId: string,
+  body: {
+    kind: 'module' | 'page' | 'feature';
+    title: string;
+    summary?: string;
+    parentId?: string;
+    hintedPath?: string;
+  },
+) {
+  return request<KnowledgeGraphDraft>(
+    'POST',
+    `${base(platformId)}/draft/nodes`,
+    body,
+  );
+}
+
+export function patchKnowledgeDraftNode(
+  platformId: string,
+  nodeId: string,
+  body: {
+    title?: string;
+    summary?: string | null;
+    hintedPath?: string | null;
+    parentId?: string | null;
+  },
+) {
+  return request<KnowledgeGraphDraft>(
+    'PATCH',
+    `${base(platformId)}/draft/nodes/${encodeURIComponent(nodeId)}`,
+    body,
+  );
+}
+
+export function deleteKnowledgeDraftNode(platformId: string, nodeId: string) {
+  return request<KnowledgeGraphDraft>(
+    'DELETE',
+    `${base(platformId)}/draft/nodes/${encodeURIComponent(nodeId)}`,
+  );
+}
+
+export function createKnowledgeDraftEdge(
+  platformId: string,
+  body: {
+    from: string;
+    to: string;
+    rel: KnowledgeGraphEdge['rel'];
+  },
+) {
+  return request<KnowledgeGraphDraft>(
+    'POST',
+    `${base(platformId)}/draft/edges`,
+    body,
+  );
+}
+
+export function deleteKnowledgeDraftEdge(platformId: string, edgeId: string) {
+  return request<KnowledgeGraphDraft>(
+    'DELETE',
+    `${base(platformId)}/draft/edges/${encodeURIComponent(edgeId)}`,
+  );
+}
+
 export function consolidateKnowledgeDraft(platformId: string) {
   return request<KnowledgeGraphDraft>(
     'POST',
@@ -225,6 +288,19 @@ export function trustNonP0Knowledge(platformId: string) {
   return request<KnowledgeGraphDraft>(
     'POST',
     `${base(platformId)}/draft/trust-non-p0`,
+  );
+}
+
+export interface KnowledgePublishExceptions {
+  blockingCount: number;
+  nodes: Array<{ id: string; title: string; reason: string }>;
+  edges: Array<{ id: string; reason: string }>;
+}
+
+export function getKnowledgePublishExceptions(platformId: string) {
+  return request<KnowledgePublishExceptions>(
+    'GET',
+    `${base(platformId)}/draft/exceptions`,
   );
 }
 
