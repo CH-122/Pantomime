@@ -59,7 +59,7 @@ export function SystemsPage() {
           </Typography.Title>
           <div className="text-14px text-muted leading-22px max-w-720px">
             管理可嵌入 Agent 的宿主平台。创建后的 platformId
-            将用于知识库与能力剧本，创建后不可修改。
+            将用于知识库与运行时会话，创建后不可修改。
           </div>
         </div>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
@@ -179,7 +179,7 @@ function SystemCard({
         <Popconfirm
           key="delete"
           title="删除平台？"
-          description="仅删除台账记录，不会自动清理该平台下的知识库/剧本数据。"
+          description="仅删除台账记录，不会自动清理该平台下的知识库数据。"
           okText="删除"
           okButtonProps={{ danger: true, loading: deleting }}
           onConfirm={() => void onDelete()}

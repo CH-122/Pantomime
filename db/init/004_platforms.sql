@@ -1,6 +1,6 @@
 -- 对接平台台账（Console 可增删改）
 -- 已有库请手动执行本文件；新建卷若只挂 001，需一并执行 003/004
--- 禁止外键：不与 drafts / knowledge_* 建 REFERENCES，关联靠 platformId 业务约定
+-- 禁止外键：不与 knowledge_* 等建 REFERENCES，关联靠 platformId 业务约定
 
 CREATE TABLE IF NOT EXISTS platforms (
   id            varchar(128) PRIMARY KEY,

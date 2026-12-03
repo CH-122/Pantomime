@@ -1,4 +1,5 @@
-import type { Sensitivity } from './manifest';
+/** 动作敏感度：无需确认 / 需确认 / 禁止 */
+export type Sensitivity = 'none' | 'confirm' | 'forbid';
 
 /** 精简 a11y 角色（含内容/结构，不只操作控件） */
 export type A11yRole =
@@ -92,17 +93,28 @@ export interface PageSnapshot {
   route: string;
   title?: string;
   focusUid?: string;
-  /** 结构指纹：同页可少打模型 */
+  /** 结构指纹：同页可少打模型 / 走 snapshotReuse */
   fingerprint: string;
+  /**
+   * 结构化节点：SDK 扫描内存与 Server normalize 后使用。
+   * 线协议全量请求应传 `[]`，改走 `treeText`。
+   */
   tree: A11yNode[];
+  /**
+   * 线协议紧凑缩进文本（与进模型 treeFmt 同族）。
+   * 有则 Server 解码为 `tree`；reuse 时省略。
+   */
+  treeText?: string;
   truncated?: boolean;
   /** 页面可见正文要点（去重截断），补充 tree 中的内容节点 */
   textOutline?: string[];
   /**
    * 按需深扫的区域结构（卡片 → 条件操作）。
-   * 仅 enrich 后出现，默认请求不带。
+   * 仅 enrich 后出现；线上优选用 `regionsText`。
    */
   regions?: PageRegion[];
+  /** 线协议 regions 紧凑文本；reuse 时省略 */
+  regionsText?: string;
 }
 
 /** 单步动作（Observe → Act → Observe） */
@@ -125,13 +137,34 @@ export interface AgentAct {
   sensitivity?: Sensitivity;
 }
 
+/**
+ * 单步执行结果核验态。
+ * - issued：已发出（含跨页乐观写入），业务结果未核验
+ * - observed：同页执行未抛错
+ * - verified：有可核验页面/业务证据
+ * - failed：执行失败
+ */
+export type ActResultStatus = 'issued' | 'observed' | 'verified' | 'failed';
+
+export interface ActHistoryEntry {
+  act: AgentAct;
+  /**
+   * 兼容字段：failed → false，其余 true（handoff / alreadyDid 仍可读）。
+   * 新逻辑优先看 status。
+   */
+  ok: boolean;
+  status?: ActResultStatus;
+}
+
 /** 客户端多轮闭环状态 */
 export interface AgentLoopState {
   turn: number;
   lastAct?: AgentAct;
   lastOk?: boolean;
   lastError?: string;
-  history?: Array<{ act: AgentAct; ok: boolean }>;
+  /** 最近一步核验态（与 history 末条对齐） */
+  lastStatus?: ActResultStatus;
+  history?: ActHistoryEntry[];
   /** 已执行的 snapshot enrich 次数（上限 2，防死循环） */
   enrichCount?: number;
 }

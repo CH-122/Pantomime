@@ -1,7 +1,14 @@
-import type { A11yNode, PageRegion, PageSnapshot } from '@pantomime/agent-protocol';
+import {
+  SNAPSHOT_TREE_FORMAT,
+  type A11yNode,
+  type PageRegion,
+  type PageSnapshot,
+} from '@pantomime/agent-protocol';
 import type { RouteIntent } from '../runtime/intent-router';
 
 export type SnapshotPromptIntent = RouteIntent | 'intent_classify';
+
+export { SNAPSHOT_TREE_FORMAT };
 
 /**
  * 进模型的 a11y 树为缩进文本（非 JSON 嵌套数组）。
@@ -9,9 +16,8 @@ export type SnapshotPromptIntent = RouteIntent | 'intent_classify';
  *   button "提交" #u1 clk
  *     textbox "关键词" #u2 val=hello
  * 缩进 2 空格 = 父子；#uid 供 act；clk/hov 等为紧凑标记。
+ * 与线协议 treeText 同族（见 @pantomime/agent-protocol encodeA11yTree）。
  */
-export const SNAPSHOT_TREE_FORMAT =
-  'indent2 role "name" #uid [clk|hov|val=|st=|cat=|lv=]';
 
 interface ProjectOptions {
   maxTree: number;

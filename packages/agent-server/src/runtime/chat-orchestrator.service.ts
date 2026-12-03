@@ -3,10 +3,8 @@ import type {
   ChatRequest,
   ChatResponse,
   KnowledgeAgentProjection,
-  PublishedManifest,
 } from '@pantomime/agent-protocol';
 import { generateText } from 'ai';
-import { ManifestService } from '../governance/manifest.service';
 import { buildKnowledgeAgentProjection } from '../knowledge/build-agent-projection';
 import { KnowledgePlanService } from '../knowledge/knowledge-plan.service';
 import { KnowledgeService } from '../knowledge/knowledge.service';
@@ -17,17 +15,13 @@ import {
 } from '../llm/answer-prompt';
 import { isActLoopRequest } from '../llm/conversation-memory';
 import { LlmService } from '../llm/llm.service';
-import {
-  applyMutationModeGuard,
-  inferMutationMode,
-} from '../llm/mutation-mode';
+import { inferMutationMode } from '../llm/mutation-mode';
 import {
   projectSnapshotCached,
   resolveRequestSnapshot,
 } from '../llm/snapshot-cache';
 import { KV_STORE, type KvStore } from '../kv/kv.types';
-import { routeIntentByRules, type RouteResult } from './intent-router';
-import { orchestrate as orchestrateRules } from './orchestrate';
+import type { RouteResult } from './intent-router';
 import { intentLabel, resolveChatIntent } from './resolve-intent';
 import { RuntimeTraceService } from './runtime-trace.service';
 
@@ -57,13 +51,13 @@ export interface ChatOrchestrateResult {
 /**
  * sync / stream 共享编排：同一输入 → 同一语义 ChatResponse。
  * 传输层（SSE / JSON）由调用方处理。
+ * 决策依赖 LLM；无能力剧本 / 规则回退。
  */
 @Injectable()
 export class ChatOrchestrator {
   private readonly logger = new Logger(ChatOrchestrator.name);
 
   constructor(
-    private readonly manifests: ManifestService,
     private readonly knowledge: KnowledgeService,
     private readonly knowledgePlan: KnowledgePlanService,
     private readonly llm: LlmService,
@@ -79,19 +73,29 @@ export class ChatOrchestrator {
   async run(
     request: ChatRequest,
     hooks: ChatOrchestrateHooks = {},
-    published?: PublishedManifest | null,
   ): Promise<ChatOrchestrateResult> {
-    const body = await this.hydrateSnapshot(request);
+    const hydrated = await this.hydrateSnapshot(request);
+    if (hydrated.snapshotCacheMiss) {
+      return {
+        response: {
+          decision: { type: 'answer', markdown: '' },
+          reply: '',
+          snapshotCacheMiss: true,
+        },
+        routed: {
+          intent: 'unknown',
+          confidence: 1,
+          reason: 'snapshot cache miss',
+          source: 'rules',
+        },
+        engine: 'snapshot-cache-miss',
+      };
+    }
+    const body = hydrated.request;
     await this.traces.recordSnapshotFromRequest(body);
     const tracedHooks = this.wrapHooks(hooks);
 
-    tracedHooks.onPhase?.('manifest', '正在加载能力配置…');
-    const manifest =
-      published !== undefined
-        ? published
-        : await this.manifests.getPublished(body.platformId);
-
-    await this.traces.recordBasis('请求与能力配置', {
+    await this.traces.recordBasis('请求上下文', {
       platformId: body.platformId,
       sessionId: body.sessionId,
       message: body.message,
@@ -101,49 +105,58 @@ export class ChatOrchestrator {
       loop: body.context?.loop ?? null,
       args: body.context?.args ?? null,
       hasSnapshot: Boolean(body.context?.snapshot?.tree?.length),
-      manifest: manifest
-        ? {
-            version: manifest.version,
-            featureCount: manifest.features?.length ?? 0,
-            enabledFeatures: (manifest.features ?? [])
-              .filter((f) => f.enabled)
-              .map((f) => ({
-                featureId: f.featureId,
-                title: f.title,
-                description: f.description,
-              })),
-          }
-        : null,
     });
 
-    const hasSnapshot = Boolean(body.context?.snapshot?.tree?.length);
-    const canLlm =
-      hasSnapshot && this.llm.isEnabled() && this.aiSdk.isConfigured();
+    if (!this.llm.isEnabled() || !this.aiSdk.isConfigured()) {
+      const response: ChatResponse = {
+        decision: {
+          type: 'refuse',
+          reason: '未配置可用的模型服务',
+        },
+        reply: '暂时无法处理，模型服务未就绪。',
+      };
+      await this.traces.recordDecision(response, 'llm-required');
+      await this.traces.finishTurn({
+        engine: 'llm-required',
+        intent: 'unknown',
+        response,
+      });
+      return {
+        response,
+        routed: {
+          intent: 'unknown',
+          confidence: 1,
+          reason: 'llm required',
+          source: 'rules',
+        },
+        engine: 'llm-required',
+      };
+    }
 
     let result: ChatOrchestrateResult;
-    if (canLlm) {
-      try {
-        result = await this.runLlmPath(body, manifest, tracedHooks);
-      } catch (err) {
-        this.logger.warn(
-          `LLM 决策失败，回退规则引擎：${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-        await this.traces.recordEvent('error', 'LLM 失败回退规则', {
-          message: err instanceof Error ? err.message : String(err),
-        });
-        tracedHooks.onPhase?.('rules', '模型暂不可用，改用本地规则…');
-        result = this.runRulesPath(
-          body,
-          manifest,
-          tracedHooks,
-          'rules-fallback',
-        );
-      }
-    } else {
-      tracedHooks.onPhase?.('rules', '正在用本地规则处理…');
-      result = this.runRulesPath(body, manifest, tracedHooks, 'rules');
+    try {
+      result = await this.runLlmPath(body, tracedHooks);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`LLM 决策失败：${message}`);
+      await this.traces.recordEvent('error', 'LLM 失败', { message });
+      const response: ChatResponse = {
+        decision: {
+          type: 'refuse',
+          reason: '模型决策失败',
+        },
+        reply: '刚才没能完成决策，请稍后再试或换个说法。',
+      };
+      result = {
+        response,
+        routed: {
+          intent: 'unknown',
+          confidence: 0,
+          reason: message,
+          source: 'llm',
+        },
+        engine: 'llm-error',
+      };
     }
 
     await this.traces.recordDecision(result.response, result.engine);
@@ -169,19 +182,23 @@ export class ChatOrchestrator {
     };
   }
 
-  private async hydrateSnapshot(request: ChatRequest): Promise<ChatRequest> {
-    const resolvedSnap = await resolveRequestSnapshot(this.kv, request);
-    if (!resolvedSnap) return request;
+  private async hydrateSnapshot(
+    request: ChatRequest,
+  ): Promise<{ request: ChatRequest; snapshotCacheMiss?: boolean }> {
+    const resolved = await resolveRequestSnapshot(this.kv, request);
+    if (resolved.snapshotCacheMiss) {
+      return { request, snapshotCacheMiss: true };
+    }
+    if (!resolved.snapshot) return { request };
     request.context = {
       ...(request.context ?? {}),
-      snapshot: resolvedSnap,
+      snapshot: resolved.snapshot,
     };
-    return request;
+    return { request };
   }
 
   private async runLlmPath(
     body: ChatRequest,
-    published: PublishedManifest | null,
     hooks: ChatOrchestrateHooks,
   ): Promise<ChatOrchestrateResult> {
     hooks.onPhase?.('intent', '正在识别意图…');
@@ -214,23 +231,26 @@ export class ChatOrchestrator {
       };
     }
 
-    hooks.onPhase?.('decide', '正在规划下一步操作…');
     const turn = body.context?.loop?.turn ?? 0;
+    hooks.onPhase?.(
+      'decide',
+      turn === 0 ? '正在规划下一步…' : `正在规划第 ${turn + 1} 步…`,
+    );
     const iaNavPrior = await this.loadIaNavPrior(body, {
       allowLlmMatch: turn === 0,
     });
-    if (iaNavPrior) {
+    // 仅首轮提示能力定位；后续勿重复同一 matchedTitle（易误以为卡在定位）
+    if (turn === 0 && iaNavPrior) {
       hooks.onPhase?.(
         'knowledge',
         iaNavPrior.matchedTitle
-          ? `已加载平台知识先验：${iaNavPrior.matchedTitle}`
-          : '已加载平台知识先验',
+          ? `正在定位「${iaNavPrior.matchedTitle}」…`
+          : '正在对照页面结构…',
       );
     }
     await this.recordIaBasis(iaNavPrior, 'operate');
     const { response, intent } = await this.llm.decideAct(
       body,
-      published,
       routed.intent,
       iaNavPrior,
     );
@@ -251,13 +271,13 @@ export class ChatOrchestrator {
   ): Promise<void> {
     await this.traces.recordBasis(
       iaNavPrior
-        ? `IA 先验：${iaNavPrior.matchedTitle ?? iaNavPrior.matchedFeatureId}`
-        : '无 IA 先验（未发布或未匹配）',
+        ? `页面导航：${iaNavPrior.matchedTitle ?? iaNavPrior.matchedFeatureId}`
+        : '无页面导航匹配',
       {
         path,
         iaNavPrior,
         dualChannel:
-          'iaNavPrior=粗导航与依据；snapshot=执行真相；冲突以 DOM 为准',
+          'iaNavPrior=路径导航+页内功能清单；snapshot=执行真相；冲突以 DOM 为准',
       },
     );
   }
@@ -318,39 +338,6 @@ export class ChatOrchestrator {
     };
   }
 
-  private runRulesPath(
-    body: ChatRequest,
-    published: PublishedManifest | null,
-    hooks: ChatOrchestrateHooks,
-    engine: string,
-  ): ChatOrchestrateResult {
-    const rulesRoute = routeIntentByRules(body.message);
-    hooks.onIntent?.(rulesRoute);
-    void this.traces.recordBasis('规则引擎决策依据', {
-      engine,
-      intent: rulesRoute,
-      mutationMode: inferMutationMode(body.message || ''),
-      hasManifest: Boolean(published),
-      enabledFeatureIds:
-        published?.features.filter((f) => f.enabled).map((f) => f.featureId) ??
-        [],
-    });
-    const response = applyMutationModeGuard(
-      body,
-      rulesRoute.intent,
-      orchestrateRules(body, published),
-    );
-    const tag =
-      engine === 'rules-fallback'
-        ? 'rules-fallback'
-        : body.context?.snapshot?.tree?.length
-          ? `rules/${rulesRoute.intent}`
-          : 'rules';
-    hooks.onPhase?.('reply', '正在输出结果…');
-    hooks.onPhase?.('done', '完成');
-    return { response, routed: rulesRoute, engine: tag };
-  }
-
   /**
    * 加载已发布 IA → 试规划同款匹配 → Runtime 投影。
    * 无发布包 / 匹配失败时返回 null，不阻断决策。
@@ -369,7 +356,7 @@ export class ChatOrchestrator {
         { allowLlmMatch: options.allowLlmMatch },
       );
       if (!plan.matched) {
-        await this.traces.recordBasis('IA 规划未匹配', {
+        await this.traces.recordBasis('页面导航未匹配', {
           warnings: plan.warnings,
           planIntent: plan.intent,
           knowledgeVersion: pkg.version,
@@ -382,7 +369,7 @@ export class ChatOrchestrator {
       return buildKnowledgeAgentProjection(pkg, plan, currentRoute);
     } catch (err) {
       this.logger.warn(
-        `加载平台知识先验失败：${
+        `加载页面导航信息失败：${
           err instanceof Error ? err.message : String(err)
         }`,
       );

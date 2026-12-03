@@ -28,7 +28,12 @@ export {
   loadResumeCheckpoint,
   saveCheckpointDual,
 } from './widget/sessionCheckpoint';
-export { postChat, streamChat, postChatSync } from './chat/client';
+export {
+  postChat,
+  streamChat,
+  postChatSync,
+  postGoalContinuation,
+} from './chat/client';
 export type {
   StreamChatHandlers,
   StreamChatResult,

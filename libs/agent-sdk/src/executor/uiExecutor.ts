@@ -1,4 +1,4 @@
-import type { AgentAct, ManifestStep } from '@pantomime/agent-protocol';
+import type { AgentAct } from '@pantomime/agent-protocol';
 import { CursorOverlay } from '../cursor/CursorOverlay';
 
 export interface UiExecutorOptions {
@@ -16,7 +16,7 @@ interface StylePatch {
   props: Array<{ name: string; value: string; priority: string }>;
 }
 
-/** 驱动宿主 DOM / 路由 / hostActions：支持 v2 单步 act 与 v1 整段 steps */
+/** 驱动宿主 DOM / 路由 / hostActions：单步 act */
 export class UiExecutor {
   private cursor: CursorOverlay;
   private readonly stepTimeoutMs: number;
@@ -33,24 +33,6 @@ export class UiExecutor {
   constructor(private readonly options: UiExecutorOptions = {}) {
     this.cursor = new CursorOverlay();
     this.stepTimeoutMs = options.stepTimeoutMs ?? 8000;
-  }
-
-  async runSteps(
-    steps: ManifestStep[],
-    args: Record<string, unknown>,
-  ): Promise<void> {
-    this.beginCursor();
-    try {
-      for (const step of steps) {
-        await withTimeout(
-          this.runManifestStep(step, args),
-          this.stepTimeoutMs,
-          `步骤超时：${step.stepId} (${step.action})`,
-        );
-      }
-    } finally {
-      await this.endCursor();
-    }
   }
 
   /** 执行单步 act（闭环中调用；光标由 begin/end 管理） */
@@ -83,73 +65,6 @@ export class UiExecutor {
     if (!this.cursorAlive) return;
     this.cursor.destroy();
     this.cursorAlive = false;
-  }
-
-  private async runManifestStep(
-    step: ManifestStep,
-    args: Record<string, unknown>,
-  ): Promise<void> {
-    const act: AgentAct = {
-      action: step.action,
-      uid: undefined,
-      text: step.paramBinding ? String(args[step.paramBinding] ?? '') : undefined,
-      route: step.route,
-      hostAction: step.hostAction,
-      description: step.description,
-      sensitivity: step.sensitivity,
-    };
-    // v1：用 data-agent-id 作定位
-    if (step.anchor) {
-      await this.runByStableId(step, args);
-      return;
-    }
-    await this.runAgentAct(act, args);
-  }
-
-  private async runByStableId(
-    step: ManifestStep,
-    args: Record<string, unknown>,
-  ): Promise<void> {
-    switch (step.action) {
-      case 'navigate':
-        await this.navigate(step.route ?? '/');
-        return;
-      case 'click': {
-        const el = await this.requireStable(step.anchor);
-        await this.cursor.moveTo(el);
-        await this.cursor.playClick();
-        el.click();
-        return;
-      }
-      case 'fill': {
-        const el = await this.requireStable(step.anchor);
-        const key = step.paramBinding;
-        if (!key) throw new Error(`fill 步骤缺少 paramBinding：${step.stepId}`);
-        const value = args[key];
-        if (value === undefined || value === null) {
-          throw new Error(`缺少参数：${key}`);
-        }
-        await this.cursor.moveTo(el);
-        await this.cursor.playClick();
-        this.fillElement(el, String(value));
-        return;
-      }
-      case 'waitFor': {
-        const el = await this.requireStable(step.anchor);
-        await this.cursor.moveTo(el);
-        return;
-      }
-      case 'hostInvoke': {
-        const name = step.hostAction;
-        if (!name) throw new Error(`hostInvoke 缺少 hostAction：${step.stepId}`);
-        const fn = this.options.hostActions?.[name];
-        if (!fn) throw new Error(`未注册 hostAction：${name}`);
-        await fn(args);
-        return;
-      }
-      default:
-        throw new Error(`未知步骤动作：${(step as ManifestStep).action}`);
-    }
   }
 
   private async runAgentAct(
@@ -214,15 +129,21 @@ export class UiExecutor {
         const preserveOverlay = shouldPreserveOverlayAfterClick(trigger);
         // 日期等选择器：合成 click 不会 focus，必须显式 focus input 才能弹出面板
         activateInteractiveTarget(trigger);
-        // 先软清强制样式；日期/下拉等浮层打开后禁止 Escape/点空白硬关
+        // 先软清强制样式；日期/下拉/对话框等浮层打开后禁止 Escape/点空白硬关
         this.dismissPageChrome({ hard: false });
         await settleAfterAct(before);
+        // 对话框常带动画：settle 后短等再判，避免误 hard 关掉「加入课程」等弹窗
+        await wait(320);
         if (
           preserveOverlay ||
           hasVisibleTransientOverlay() ||
           hasVisibleDateTimePicker()
         ) {
-          await wait(280);
+          return;
+        }
+        // 再给慢弹层一次机会
+        await wait(280);
+        if (hasVisibleTransientOverlay() || hasVisibleDateTimePicker()) {
           return;
         }
         this.dismissPageChrome({ hard: true });
@@ -303,6 +224,11 @@ export class UiExecutor {
    */
   dismissPageChrome(options: { hard?: boolean } = {}) {
     const hard = options.hard === true;
+    const hadSdkReveal =
+      Boolean(this.lastHoverScope?.isConnected) ||
+      this.hoverClassTargets.some((el) => el.isConnected) ||
+      this.revealedEls.some((el) => el.isConnected) ||
+      this.hoverStylePatches.length > 0;
     const leaveRoots: HTMLElement[] = [];
     if (this.lastHoverScope?.isConnected) leaveRoots.push(this.lastHoverScope);
     for (const el of this.hoverClassTargets) {
@@ -314,11 +240,14 @@ export class UiExecutor {
     this.clearForcedHover();
     this.lastHoverScope = null;
     if (!hard) return;
-    // 日期/时间面板已开时：只清顶栏菜单态，禁止 Escape / 点空白（否则面板瞬间消失）
-    const pickerOpen = hasVisibleDateTimePicker();
+    // 日期面板 / 对话框 / 下拉已开：只清顶栏菜单态，禁止 Escape / 点空白
+    // （否则「加入课程」等弹窗会被瞬间关掉，下一轮快照里找不到班级码输入）
+    const overlayOpen =
+      hasVisibleDateTimePicker() || hasVisibleTransientOverlay();
     try {
       closeHostNavMenus();
-      if (pickerOpen) return;
+      if (overlayOpen) return;
+      // Escape：关掉宿主菜单；空白点击仅在 SDK 揭开过浮层且落点安全时执行
       const keyOpts: KeyboardEventInit = {
         key: 'Escape',
         code: 'Escape',
@@ -329,9 +258,10 @@ export class UiExecutor {
       };
       document.dispatchEvent(new KeyboardEvent('keydown', keyOpts));
       document.dispatchEvent(new KeyboardEvent('keyup', keyOpts));
-      // 点视口中下部空白，避开顶栏；比 (2,2) 更能关掉 hover 下拉
-      const point = pickOutsideClickPoint();
-      dispatchClickAt(point.x, point.y);
+      if (hadSdkReveal) {
+        const point = pickOutsideClickPoint();
+        dispatchClickAt(point.x, point.y, { skipInteractive: true });
+      }
       // 再 leave 一次顶栏，清掉仍挂着的 :hover / mouseenter 菜单
       closeHostNavMenus();
     } catch {
@@ -429,18 +359,6 @@ export class UiExecutor {
     throw new Error(`未找到节点：${selector}`);
   }
 
-  private async requireStable(anchor?: string): Promise<HTMLElement> {
-    if (!anchor) throw new Error('步骤缺少 anchor');
-    const selector = `[data-agent-id="${cssEscape(anchor)}"]`;
-    const deadline = Date.now() + Math.min(this.stepTimeoutMs, 5000);
-    while (Date.now() < deadline) {
-      const el = document.querySelector<HTMLElement>(selector);
-      if (el) return el;
-      await wait(80);
-    }
-    throw new Error(`未找到锚点：${selector}`);
-  }
-
   /**
    * @returns true 表示未写入值、仅打开了选择器（只读等），调用方应提示下一步点格子
    */
@@ -517,7 +435,7 @@ export class UiExecutor {
   }
 }
 
-/** 点击后是否应保留浮层（日期/时间/下拉），避免 Escape 立刻关掉 */
+/** 点击后是否应保留浮层：可编辑控件 / 会弹出层的 ARIA 触发器 */
 function shouldPreserveOverlayAfterClick(target: HTMLElement): boolean {
   if (
     target instanceof HTMLInputElement &&
@@ -535,57 +453,130 @@ function shouldPreserveOverlayAfterClick(target: HTMLElement): boolean {
   if (target.isContentEditable) return true;
   if (
     target.closest(
-      '[role="combobox"], [aria-haspopup], [aria-expanded="true"], [role="spinbutton"], [class*="date"], [class*="picker"], [class*="calendar"], [class*="time-editor"]',
+      '[role="combobox"], [aria-haspopup], [aria-expanded="true"], [role="spinbutton"]',
     )
   ) {
     return true;
   }
   const hasPopup = (target.getAttribute('aria-haspopup') || '').toLowerCase();
-  if (hasPopup && hasPopup !== 'false') return true;
+  return Boolean(hasPopup && hasPopup !== 'false');
+}
+
+/**
+ * 是否存在应保留的可见浮层（对话框 / 下拉 / 选择面板）。
+ * 只依赖 ARIA + 布局（fixed/absolute 传送门），不绑定组件库 class。
+ */
+function hasVisibleTransientOverlay(): boolean {
+  const ariaNodes = document.querySelectorAll<HTMLElement>(
+    [
+      '[role="dialog"]',
+      '[role="alertdialog"]',
+      '[aria-modal="true"]',
+      '[popover]',
+      '[role="listbox"]',
+      '[role="menu"]',
+      '[role="tree"]',
+      '[role="grid"]',
+    ].join(','),
+  );
+  for (const el of Array.from(ariaNodes)) {
+    if (el.hasAttribute('popover')) {
+      try {
+        if (!el.matches(':popover-open')) continue;
+      } catch {
+        continue;
+      }
+    }
+    if (!isEffectivelyVisibleOverlay(el)) continue;
+    const role = (el.getAttribute('role') || '').toLowerCase();
+    // 页面内静态 grid/table 不当浮层；须脱离文档流或挂在模态上
+    if (
+      role === 'grid' ||
+      role === 'listbox' ||
+      role === 'menu' ||
+      role === 'tree'
+    ) {
+      if (
+        !isDetachedOverlay(el) &&
+        !el.closest('[role="dialog"], [aria-modal="true"]')
+      ) {
+        continue;
+      }
+    }
+    return true;
+  }
+
+  // 无 ARIA 的传送门：body 直系 / 固定定位遮罩，且内含可交互表单或列表
+  for (const el of collectStructuralOverlayCandidates()) {
+    if (looksLikeBlockingOverlay(el)) return true;
+  }
   return false;
 }
 
-/** 页面上是否已出现可见的对话框 / 列表 / 日期时间面板 */
-function hasVisibleTransientOverlay(): boolean {
-  const nodes = document.querySelectorAll<HTMLElement>(
-    [
-      '[role="dialog"]',
-      '[aria-modal="true"]',
-      '[role="listbox"]',
-      '[role="grid"]',
-      '[role="tree"]',
-      '[role="menu"]',
-      // Element / Ant 等常见选择器浮层（无 ARIA role 时也要识别）
-      '.el-picker__popper',
-      '.el-date-picker',
-      '.el-picker-panel',
-      '.ant-picker-dropdown',
-      '[class*="picker__popper"]',
-      '[class*="datepicker"]',
-      '[class*="date-picker"]',
-      '[class*="picker-panel"]',
-      '[class*="picker-dropdown"]',
-    ].join(','),
-  );
-  for (const el of nodes) {
-    if (isEffectivelyVisibleOverlay(el)) return true;
-  }
-  // 兜底：可见的通用 popper，但排除纯 tooltip
-  for (const el of Array.from(
-    document.querySelectorAll<HTMLElement>('.el-popper, [class*="popper"]'),
-  )) {
-    if (!isEffectivelyVisibleOverlay(el)) continue;
-    const cls = el.className?.toString?.() || '';
-    if (/tooltip|popover-message|message/i.test(cls)) continue;
-    if (
-      el.querySelector(
-        'table, [role="grid"], [class*="date"], [class*="picker"], [class*="calendar"], [role="listbox"]',
-      )
-    ) {
-      return true;
+function collectStructuralOverlayCandidates(): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const roots = [document.body, document.documentElement];
+  for (const root of roots) {
+    if (!root) continue;
+    for (const child of Array.from(root.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      if (isAgentChrome(child)) continue;
+      out.push(child);
+      // 常见：mask 下一层 panel
+      for (const nested of Array.from(child.children)) {
+        if (nested instanceof HTMLElement && !isAgentChrome(nested)) {
+          out.push(nested);
+        }
+      }
     }
   }
+  return out;
+}
+
+function isAgentChrome(el: HTMLElement): boolean {
+  return Boolean(
+    el.closest(
+      '[data-agent-cursor], [data-agent-shadow-root], [data-agent-uid-root], .agent-widget',
+    ) || el.hasAttribute('data-agent-shadow-root'),
+  );
+}
+
+/** 脱离文档流的浮层（fixed，或 absolute 且祖先 fixed / 挂在 body） */
+function isDetachedOverlay(el: HTMLElement): boolean {
+  try {
+    let cur: HTMLElement | null = el;
+    for (let i = 0; i < 10 && cur; i += 1) {
+      const style = window.getComputedStyle(cur);
+      if (style.position === 'fixed') return true;
+      if (
+        style.position === 'absolute' &&
+        (cur.parentElement === document.body ||
+          cur.parentElement === document.documentElement)
+      ) {
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+  } catch {
+    /* ignore */
+  }
   return false;
+}
+
+function looksLikeBlockingOverlay(el: HTMLElement): boolean {
+  if (!isEffectivelyVisibleOverlay(el)) return false;
+  if (!isDetachedOverlay(el)) return false;
+  const rect = el.getBoundingClientRect();
+  const covers =
+    rect.width >= Math.min(window.innerWidth * 0.35, 280) &&
+    rect.height >= Math.min(window.innerHeight * 0.25, 160);
+  if (!covers) return false;
+  // 排除纯装饰/toast：需要可交互内容
+  return Boolean(
+    el.querySelector(
+      'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="listbox"], [role="menu"], [role="grid"], [role="tree"], button, [role="button"]',
+    ),
+  );
 }
 
 function isEffectivelyVisibleOverlay(el: HTMLElement): boolean {
@@ -594,7 +585,8 @@ function isEffectivelyVisibleOverlay(el: HTMLElement): boolean {
     if (el.hasAttribute('hidden')) return false;
     const style = window.getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden') return false;
-    if (Number(style.opacity) === 0) return false;
+    // 打开动画中 opacity 可能短暂偏低，仍视为已打开
+    if (Number(style.opacity) < 0.05) return false;
     const rect = el.getBoundingClientRect();
     return rect.width >= 24 && rect.height >= 24;
   } catch {
@@ -602,91 +594,52 @@ function isEffectivelyVisibleOverlay(el: HTMLElement): boolean {
   }
 }
 
-/** 打开中的日期/时间面板（不含触发用的 input 外壳） */
+/** 是否在「浮起的」选择面板内（grid/listbox/dialog），不靠组件库 class */
 function isInsidePickerPanel(el: HTMLElement): boolean {
-  return Boolean(
-    el.closest(
-      [
-        '.el-picker__popper',
-        '.el-picker-panel',
-        '.el-date-picker',
-        '.el-date-range-picker',
-        '.ant-picker-dropdown',
-        '[class*="picker__popper"]',
-        '[class*="picker-panel"]',
-        '[class*="picker-dropdown"]',
-        '[class*="year-table"]',
-        '[class*="month-table"]',
-        '[class*="date-table"]',
-        '[class*="time-panel"]',
-        '[class*="time-spinner"]',
-      ].join(','),
-    ),
+  const panel = el.closest(
+    '[role="dialog"], [aria-modal="true"], [role="listbox"], [role="menu"], [role="grid"], [role="tree"], [popover]',
+  );
+  if (!(panel instanceof HTMLElement)) return false;
+  return (
+    isDetachedOverlay(panel) ||
+    Boolean(panel.closest('[role="dialog"], [aria-modal="true"]'))
   );
 }
 
 function isPickerCellElement(el: HTMLElement): boolean {
-  const cls = el.className?.toString?.() || '';
-  if (
-    /(?:^|[\s_-])(?:cell|available|current|today|in-range|ant-picker-cell)(?:$|[\s_-])/i.test(
-      cls,
-    )
-  ) {
-    return true;
-  }
-  if (el.closest('[class*="year-table"], [class*="month-table"], [class*="date-table"]')) {
-    const tag = el.tagName.toLowerCase();
-    if (tag === 'td' || tag === 'th' || tag === 'a' || tag === 'button') {
-      return true;
-    }
-  }
-  return false;
+  const role = (el.getAttribute('role') || '').toLowerCase();
+  if (role === 'gridcell' || role === 'option' || role === 'cell') return true;
+  if (!isInsidePickerPanel(el)) return false;
+  const tag = el.tagName.toLowerCase();
+  return tag === 'td' || tag === 'th' || tag === 'a' || tag === 'button';
 }
 
-/** 格子优先点内部可点叶子（Element 的 a.cell / Ant 的 .ant-picker-cell-inner） */
+/** 格子优先点内部可点叶子 */
 function resolvePickerCellTarget(el: HTMLElement): HTMLElement {
   if (
-    el.matches(
-      'a, button, [role="gridcell"], [role="option"], .cell, [class*="cell-inner"], [class*="picker-cell"]',
-    )
+    el.matches('a, button, [role="gridcell"], [role="option"], [role="cell"]')
   ) {
     return el;
   }
   const inner = el.querySelector<HTMLElement>(
-    'a.cell, a, button, [class*="cell-inner"], .cell, div, span',
+    'a, button, [role="gridcell"], [role="option"], [role="button"]',
   );
   if (inner && isEffectivelyVisible(inner)) return inner;
   return el;
 }
 
 /**
- * 优先点日期/时间选择器外壳（比只点内部 input 更稳）。
- * 注意：面板内的格子不要走这里。
+ * 弹出层触发器：ARIA haspopup / combobox / 原生日期控件外壳。
+ * 面板内的格子不要走这里。
  */
 function resolvePickerTrigger(el: HTMLElement): HTMLElement {
   if (isInsidePickerPanel(el)) return el;
   const wrap = el.closest(
-    '[class*="date-editor"], [class*="datepicker"], [class*="picker-input"], [class*="time-picker"], [class*="time-editor"], [aria-haspopup="dialog"], [aria-haspopup="listbox"], [aria-haspopup="true"]',
+    '[role="combobox"], [aria-haspopup]:not([aria-haspopup="false"]), input[type="date"], input[type="time"], input[type="datetime-local"], input[type="month"], input[type="week"]',
   );
-  // 输入外壳；勿把已打开的面板容器当成触发器
   if (wrap instanceof HTMLElement && !isInsidePickerPanel(wrap)) {
     return wrap;
   }
-  const antOrElInput = el.closest(
-    '.el-date-editor, .ant-picker, [class*="ant-picker"]',
-  );
-  if (
-    antOrElInput instanceof HTMLElement &&
-    !isInsidePickerPanel(antOrElInput) &&
-    !/dropdown|panel|popper/i.test(antOrElInput.className?.toString?.() || '')
-  ) {
-    return antOrElInput;
-  }
-  const scope = el.parentElement ?? el;
-  const icon = scope.querySelector<HTMLElement>(
-    '[class*="suffix"], [class*="prefix"], [class*="picker-icon"], [class*="calendar"], [class*="icon-date"], [class*="icon-time"]',
-  );
-  if (icon && isEffectivelyVisible(icon)) return icon;
   return el;
 }
 
@@ -759,14 +712,18 @@ function findDatePickerInput(el: HTMLElement): HTMLInputElement | null {
   }
   const scope =
     (el.closest(
-      '[class*="date-editor"], [class*="datepicker"], [class*="date-picker"], [class*="picker-input"], [class*="ant-picker"], [class*="time-picker"], [class*="time-editor"], [class*="picker"]',
+      '[role="combobox"], [aria-haspopup]:not([aria-haspopup="false"])',
     ) as HTMLElement | null) || el;
   const inputs = Array.from(
     scope.querySelectorAll<HTMLInputElement>('input:not([type="hidden"])'),
   );
+  const native = inputs.find((c) =>
+    /^(date|time|datetime-local|month|week)$/i.test(c.type || ''),
+  );
+  if (native && !native.disabled) return native;
   const usable = inputs.find((c) => !isNonEditableGhostControl(c));
   if (usable) return usable;
-  // Element 日期框常是 readonly；ghost 判定偏严时仍要拿它来 focus
+  // 只读输入框常靠 focus 打开自定义面板
   const readonlyInput = inputs.find(
     (c) =>
       !c.disabled &&
@@ -777,33 +734,32 @@ function findDatePickerInput(el: HTMLElement): HTMLInputElement | null {
 }
 
 function looksLikeDateTimePicker(el: HTMLElement): boolean {
-  if (findDatePickerInput(el)) {
-    const input = findDatePickerInput(el)!;
-    if (
-      /^(date|time|datetime-local|month|week)$/i.test(input.type || '') ||
-      input.readOnly ||
-      input.hasAttribute('readonly')
-    ) {
-      if (
-        input.closest(
-          '[class*="date"], [class*="picker"], [class*="calendar"], [class*="time"]',
-        )
-      ) {
-        return true;
-      }
-    }
+  const input = findDatePickerInput(el);
+  if (!input) {
+    return Boolean(
+      el.closest(
+        '[role="combobox"], [aria-haspopup="dialog"], [aria-haspopup="listbox"], [aria-haspopup="true"]',
+      ),
+    );
   }
-  return Boolean(
-    el.closest(
-      '[class*="date-editor"], [class*="datepicker"], [class*="date-picker"], [class*="ant-picker"], [class*="time-picker"], [class*="time-editor"], [class*="picker__popper"]',
-    ),
-  );
+  if (/^(date|time|datetime-local|month|week)$/i.test(input.type || '')) {
+    return true;
+  }
+  // 只读 + 会弹层 → 多半是自定义日期/选择器
+  if (
+    (input.readOnly || input.hasAttribute('readonly')) &&
+    input.closest(
+      '[role="combobox"], [aria-haspopup]:not([aria-haspopup="false"])',
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
- * 激活可交互目标：普通控件 pointerClick；日期/时间选择器额外保证 input focus。
- * Element Plus 等组件靠 focus 打开面板，仅靠合成 click 无效。
- * 逐步尝试，避免连点导致 toggle 又关掉。
+ * 激活可交互目标：普通控件 pointerClick；需弹层的控件额外保证 input focus。
+ * 许多自定义选择器只响应 focus，合成 click 不够。逐步尝试，避免连点 toggle 关掉。
  */
 function activateInteractiveTarget(el: HTMLElement) {
   const trigger = resolvePickerTrigger(el);
@@ -815,27 +771,25 @@ function activateInteractiveTarget(el: HTMLElement) {
   const input = findDatePickerInput(trigger) || findDatePickerInput(el);
   const wrap =
     (input?.closest(
-      '[class*="date-editor"], [class*="datepicker"], [class*="date-picker"], [class*="ant-picker"], [class*="time-picker"], [class*="picker"]',
+      '[role="combobox"], [aria-haspopup]:not([aria-haspopup="false"])',
     ) as HTMLElement | null) || trigger;
 
-  // 1) Element Plus：mousedown + focus input
   if (input) {
     pointerClick(input);
-    if (hasVisibleDateTimePicker()) return;
+    if (hasVisibleDateTimePicker() || hasVisibleTransientOverlay()) return;
   }
 
-  // 2) Ant Design 等：点外壳（勿再对已打开面板 toggle）
   if (wrap && wrap !== input) {
     pointerClick(wrap, { focus: false });
     if (input) tryFocusElement(input);
-    if (hasVisibleDateTimePicker()) return;
+    if (hasVisibleDateTimePicker() || hasVisibleTransientOverlay()) return;
   }
 
-  // 3) 点日历图标
+  // 同作用域内带 button/img 的装饰触发器（不靠 class 名）
   const icon = wrap.querySelector<HTMLElement>(
-    '[class*="suffix"], [class*="prefix"], [class*="picker-icon"], [class*="calendar"], [class*="icon-date"], [class*="icon-time"]',
+    'button, [role="button"], img, svg',
   );
-  if (icon && isEffectivelyVisible(icon)) {
+  if (icon && isEffectivelyVisible(icon) && icon !== input) {
     pointerClick(icon, { focus: false });
     if (input) tryFocusElement(input);
   }
@@ -960,10 +914,7 @@ function isLikelyClickable(el: HTMLElement): boolean {
     return true;
   }
   if (el.hasAttribute('onclick')) return true;
-  const cls = el.className?.toString?.() || '';
-  if (/el-menu-item|el-tabs__item|menu-item|nav-item|tab-item|ant-menu-item|ant-tabs-tab/i.test(cls)) {
-    return true;
-  }
+  if (el.getAttribute('tabindex') === '0') return true;
   try {
     return window.getComputedStyle(el).cursor === 'pointer';
   } catch {
@@ -1024,130 +975,80 @@ function dispatchSyntheticLeave(el: HTMLElement) {
   el.dispatchEvent(new MouseEvent('mouseleave', opts));
 }
 
-/** 从节点一路 leave 到 header/nav，覆盖「优加就业」这类顶栏 hover 菜单 */
+/** 从节点一路 leave 到 header/nav / landmark */
 function dispatchLeaveChain(el: HTMLElement) {
   let cur: HTMLElement | null = el;
   for (let i = 0; i < 12 && cur; i += 1) {
     if (cur === document.body || cur === document.documentElement) break;
     dispatchSyntheticLeave(cur);
-    stripOpenMenuClasses(cur);
+    collapseExpanded(cur);
     if (/^(HEADER|NAV)$/i.test(cur.tagName)) break;
-    if (
-      /header|navbar|nav-bar|el-menu|ant-menu|top-nav|topbar/i.test(
-        cur.className?.toString?.() || '',
-      )
-    ) {
-      break;
-    }
+    const role = (cur.getAttribute('role') || '').toLowerCase();
+    if (role === 'banner' || role === 'navigation') break;
     cur = cur.parentElement;
   }
 }
 
-function stripOpenMenuClasses(el: HTMLElement) {
-  el.classList.remove(
-    'is-opened',
-    'is-open',
-    'open',
-    'opened',
-    'active',
-    'is-active',
-    'hover',
-    'is-hover',
-    'is-hovered',
-    'hovering',
-    'el-hover',
-    'ant-menu-submenu-open',
-    'ant-dropdown-open',
-  );
+function collapseExpanded(el: HTMLElement) {
   if (el.getAttribute('aria-expanded') === 'true') {
     el.setAttribute('aria-expanded', 'false');
   }
 }
 
-/** 清理顶栏里常见「打开中」的子菜单触发器 */
+/** 清理顶栏 / 导航里展开的菜单（ARIA landmark，不绑组件库） */
 function closeHostNavMenus() {
   const roots = document.querySelectorAll<HTMLElement>(
-    'header, nav, .el-menu--horizontal, .ant-menu-horizontal, [class*="navbar"], [class*="header-nav"], [class*="top-nav"], [class*="topbar"]',
+    'header, nav, [role="banner"], [role="navigation"]',
   );
-  const scopes =
-    roots.length > 0
-      ? Array.from(roots)
-      : [document.body];
+  const scopes = roots.length > 0 ? Array.from(roots) : [document.body];
   for (const root of scopes) {
     dispatchSyntheticLeave(root);
-    const nodes = root.querySelectorAll<HTMLElement>(
-      '.is-opened, .is-open, .open, .el-sub-menu.is-opened, .el-submenu.is-opened, .ant-menu-submenu-open, [aria-expanded="true"]',
-    );
+    const nodes = root.querySelectorAll<HTMLElement>('[aria-expanded="true"]');
     for (const node of Array.from(nodes)) {
       dispatchLeaveChain(node);
-      stripOpenMenuClasses(node);
+      collapseExpanded(node);
     }
   }
-  // teleport 到 body 的菜单浮层：leave + Escape。
-  // 切勿对日期/时间 picker 发 Escape（.el-picker__popper 也带 .el-popper，会把刚打开的面板关掉）
+  // 脱离文档流的菜单浮层：leave，但跳过对话框 / 选择面板（勿 Escape 误关）
   for (const pop of Array.from(
     document.querySelectorAll<HTMLElement>(
-      '.el-dropdown__popper, .ant-dropdown, .el-popper, [class*="dropdown"]',
+      '[role="menu"], [role="listbox"], [role="tree"]',
     ),
   )) {
     if (!isEffectivelyVisible(pop)) continue;
+    if (!isDetachedOverlay(pop)) continue;
     if (isDateTimePickerOverlay(pop)) continue;
+    if (pop.closest('[role="dialog"], [aria-modal="true"]')) continue;
     dispatchSyntheticLeave(pop);
-    pop.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'Escape',
-        code: 'Escape',
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
   }
 }
 
-/** 日期/时间选择面板（Element/Ant 等），hard dismiss 必须跳过 */
+/** 浮起的日期/时间类选择面板（含 gridcell 的脱离文档流层） */
 function isDateTimePickerOverlay(el: HTMLElement): boolean {
-  const cls = el.className?.toString?.() || '';
-  if (
-    /picker__popper|datepicker|date-picker|date-editor|picker-panel|picker-dropdown|time-picker|time-panel|calendar/i.test(
-      cls,
-    )
-  ) {
+  if (!isDetachedOverlay(el) && !el.closest('[role="dialog"], [aria-modal="true"]')) {
+    return false;
+  }
+  if (el.getAttribute('role') === 'grid') return true;
+  if (el.querySelector('[role="grid"], [role="gridcell"], [role="spinbutton"]')) {
     return true;
   }
-  if (
-    el.matches(
-      '.el-picker__popper, .el-date-picker, .el-picker-panel, .ant-picker-dropdown',
-    )
-  ) {
-    return true;
-  }
+  // 原生 date 弹出层无法可靠探测；有只读/date input 的 dialog 也算
   return Boolean(
     el.querySelector(
-      '[class*="date-table"], [class*="month-table"], [class*="year-table"], [class*="picker-panel"], [class*="calendar"], [class*="time-spinner"]',
+      'input[type="date"], input[type="time"], input[type="datetime-local"], input[type="month"], input[type="week"]',
     ),
   );
 }
 
 function hasVisibleDateTimePicker(): boolean {
   const nodes = document.querySelectorAll<HTMLElement>(
-    [
-      '.el-picker__popper',
-      '.el-date-picker',
-      '.el-picker-panel',
-      '.ant-picker-dropdown',
-      '[class*="picker__popper"]',
-      '[class*="datepicker"]',
-      '[class*="date-picker"]',
-      '[class*="picker-panel"]',
-      '[class*="picker-dropdown"]',
-    ].join(','),
+    '[role="grid"], [role="dialog"], [aria-modal="true"], [popover]',
   );
-  for (const el of nodes) {
-    if (isEffectivelyVisibleOverlay(el)) return true;
+  for (const el of Array.from(nodes)) {
+    if (!isEffectivelyVisibleOverlay(el)) continue;
+    if (isDateTimePickerOverlay(el)) return true;
   }
-  for (const el of Array.from(
-    document.querySelectorAll<HTMLElement>('.el-popper, [class*="popper"]'),
-  )) {
+  for (const el of collectStructuralOverlayCandidates()) {
     if (!isEffectivelyVisibleOverlay(el)) continue;
     if (isDateTimePickerOverlay(el)) return true;
   }
@@ -1177,19 +1078,49 @@ function pickOutsideClickPoint(): { x: number; y: number } {
   return { x, y };
 }
 
-function dispatchClickAt(clientX: number, clientY: number) {
+function isInteractiveOutsideTarget(el: Element | null): boolean {
+  if (!el || el === document.body || el === document.documentElement) {
+    return false;
+  }
+  return Boolean(
+    el.closest(
+      'a,button,input,textarea,select,summary,label,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[role="checkbox"],[role="radio"],[onclick]',
+    ),
+  );
+}
+
+function dispatchClickAt(
+  clientX: number,
+  clientY: number,
+  options: { skipInteractive?: boolean } = {},
+) {
   let target = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
   // 若点到助手 / 光标 / 仍开着的下拉，下移再取点
   for (let i = 0; i < 4; i += 1) {
     if (
       !target ||
-      target.closest?.('[data-agent-cursor], [data-agent-shadow-root], .agent-widget, .el-popper, .ant-dropdown')
+      target.closest?.(
+        '[data-agent-cursor], [data-agent-shadow-root], .agent-widget',
+      ) ||
+      (options.skipInteractive && isInteractiveOutsideTarget(target)) ||
+      (target.closest?.('[role="dialog"], [aria-modal="true"]') &&
+        options.skipInteractive)
     ) {
       clientY = Math.min(window.innerHeight - 40, clientY + 80);
       target = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
       continue;
     }
     break;
+  }
+  if (options.skipInteractive && isInteractiveOutsideTarget(target)) {
+    // 落点仍是可交互控件：宁可留着浮层，也不误触业务按钮
+    return;
+  }
+  if (
+    options.skipInteractive &&
+    target?.closest?.('[role="dialog"], [aria-modal="true"]')
+  ) {
+    return;
   }
   const el = target || document.body;
   const opts: MouseEventInit = {
@@ -1431,8 +1362,15 @@ function markHoverClass(el: HTMLElement, classTargets: HTMLElement[]) {
 }
 
 function forceVisible(el: HTMLElement, patches: StylePatch[]) {
+  if (el === document.body || el === document.documentElement) return;
+
   const style = window.getComputedStyle(el);
   const props: StylePatch['props'] = [];
+  const childCount = el.children.length;
+  // 大容器改 display/height 极易打乱宿主布局（顶栏撑开、弹层错位）
+  const tooLargeToRewriteLayout =
+    childCount > 24 ||
+    el.getBoundingClientRect().height > window.innerHeight * 0.55;
 
   function set(name: string, value: string) {
     props.push({
@@ -1444,7 +1382,7 @@ function forceVisible(el: HTMLElement, patches: StylePatch[]) {
   }
 
   // display:none：多可点子节点时用 flex，否则 block（通用，不绑 class 名）
-  if (style.display === 'none') {
+  if (style.display === 'none' && !tooLargeToRewriteLayout) {
     const clickableKids = el.querySelectorAll(
       'button, a, [role="button"], [role="link"]',
     ).length;
@@ -1454,19 +1392,28 @@ function forceVisible(el: HTMLElement, patches: StylePatch[]) {
   if (Number(style.opacity) === 0) set('opacity', '1');
   if (style.pointerEvents === 'none') set('pointer-events', 'auto');
   // 有些用 transform/height/clip/字号藏按钮
-  if (style.height === '0px') set('height', 'auto');
-  if (style.maxHeight === '0px') set('max-height', '200px');
-  if (style.width === '0px') set('width', 'auto');
-  if (style.fontSize === '0px') set('font-size', '13px');
-  if (style.overflow === 'hidden' && (style.height === '0px' || style.maxHeight === '0px')) {
-    set('overflow', 'visible');
+  if (!tooLargeToRewriteLayout) {
+    if (style.height === '0px') set('height', 'auto');
+    if (style.maxHeight === '0px') set('max-height', '200px');
+    if (style.width === '0px') set('width', 'auto');
+    if (
+      style.overflow === 'hidden' &&
+      (style.height === '0px' || style.maxHeight === '0px')
+    ) {
+      set('overflow', 'visible');
+    }
   }
+  if (style.fontSize === '0px') set('font-size', '13px');
   if (style.clipPath && style.clipPath !== 'none') set('clip-path', 'none');
-  if (style.transform && style.transform !== 'none' && /scale\s*\(\s*0/.test(style.transform)) {
+  if (
+    style.transform &&
+    style.transform !== 'none' &&
+    /scale\s*\(\s*0/.test(style.transform)
+  ) {
     set('transform', 'none');
   }
   const rect = el.getBoundingClientRect();
-  if (rect.width < 1 || rect.height < 1) {
+  if (!tooLargeToRewriteLayout && (rect.width < 1 || rect.height < 1)) {
     set('min-width', '12px');
     set('min-height', '12px');
   }

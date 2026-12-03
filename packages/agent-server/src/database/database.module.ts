@@ -1,8 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { DraftEntity } from '../governance/entities/draft.entity';
-import { PublishedManifestEntity } from '../governance/entities/published-manifest.entity';
 import { KnowledgeDocumentEntity } from '../knowledge/entities/knowledge-document.entity';
 import { KnowledgeChunkEntity } from '../knowledge/entities/knowledge-chunk.entity';
 import { KnowledgeJobEntity } from '../knowledge/entities/knowledge-job.entity';
@@ -34,8 +32,6 @@ import { RuntimeChatTurnEntity } from '../runtime/entities/runtime-chat-turn.ent
           type: 'postgres' as const,
           url,
           entities: [
-            DraftEntity,
-            PublishedManifestEntity,
             KnowledgeDocumentEntity,
             KnowledgeChunkEntity,
             KnowledgeJobEntity,

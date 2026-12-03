@@ -17,7 +17,7 @@ services:
       timeout: 3s
       retries: 10
 
-  # PostgreSQL：存草稿 / 已发布 Manifest
+  # PostgreSQL：平台台账 / 知识库 / 运行轨迹
   postgres:
     image: postgres:16-alpine
     environment:

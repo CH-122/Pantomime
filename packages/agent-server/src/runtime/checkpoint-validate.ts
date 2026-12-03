@@ -1,8 +1,20 @@
 import type {
+  ActResultStatus,
   AgentAct,
   AgentLoopState,
   LoopCheckpoint,
 } from '@pantomime/agent-protocol';
+
+const ACT_RESULT_STATUS = new Set<ActResultStatus>([
+  'issued',
+  'observed',
+  'verified',
+  'failed',
+]);
+
+function isActResultStatus(value: unknown): value is ActResultStatus {
+  return typeof value === 'string' && ACT_RESULT_STATUS.has(value as ActResultStatus);
+}
 
 const MAX_CHECKPOINT_BYTES = 256 * 1024;
 const MAX_MESSAGES = 80;
@@ -81,11 +93,23 @@ export function sanitizeCheckpoint(
     expectedRoute = clip(body.expectedRoute, MAX_ROUTE) || undefined;
   }
 
+  let taskId: string | undefined;
+  if (body.taskId != null) {
+    if (typeof body.taskId !== 'string') {
+      throw new CheckpointValidationError('taskId must be string');
+    }
+    const trimmed = body.taskId.trim();
+    if (trimmed) {
+      taskId = clip(trimmed, MAX_ID) || undefined;
+    }
+  }
+
   const normalized: LoopCheckpoint = {
     v: 1,
     platformId,
     sessionId,
     goal,
+    ...(taskId ? { taskId } : {}),
     messages,
     args,
     loop,
@@ -172,6 +196,9 @@ function sanitizeLoop(raw: unknown): AgentLoopState {
   if (typeof o.lastError === 'string') {
     loop.lastError = clip(o.lastError, MAX_ACT_FIELD);
   }
+  if (typeof o.lastStatus === 'string' && isActResultStatus(o.lastStatus)) {
+    loop.lastStatus = o.lastStatus;
+  }
   if (typeof o.enrichCount === 'number' && Number.isFinite(o.enrichCount)) {
     loop.enrichCount = Math.max(0, Math.min(Math.floor(o.enrichCount), 8));
   }
@@ -190,9 +217,17 @@ function sanitizeLoop(raw: unknown): AgentLoopState {
       const h = row as Record<string, unknown>;
       const act = sanitizeAct(h.act);
       if (!act) continue;
+      const status = isActResultStatus(h.status) ? h.status : undefined;
+      const ok =
+        typeof h.ok === 'boolean'
+          ? h.ok
+          : status
+            ? status !== 'failed'
+            : false;
       history.push({
         act,
-        ok: Boolean(h.ok),
+        ok,
+        ...(status ? { status } : {}),
       });
     }
     loop.history = history;

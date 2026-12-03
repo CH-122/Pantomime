@@ -1,5 +1,10 @@
 import type { ChatRequest, ChatResponse } from '@pantomime/agent-protocol';
-import { postChatSync, streamChat, type StreamChatHandlers } from './streamClient';
+import {
+  postChatSync,
+  postGoalContinuation,
+  streamChat,
+  type StreamChatHandlers,
+} from './streamClient';
 
 /**
  * 默认走 Vercel AI SDK UI Message Stream。
@@ -14,10 +19,11 @@ export async function postChat(
   return {
     decision: result.decision,
     reply: result.reply,
+    snapshotCacheMiss: result.snapshotCacheMiss,
   };
 }
 
-export { streamChat, postChatSync };
+export { streamChat, postChatSync, postGoalContinuation };
 export type {
   StreamChatHandlers,
   StreamChatResult,

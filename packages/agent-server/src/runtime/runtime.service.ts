@@ -2,8 +2,10 @@ import { Injectable } from '@nestjs/common';
 import type {
   ChatRequest,
   ChatResponse,
-  PublishedManifest,
+  GoalContinuationRequest,
+  GoalContinuationResponse,
 } from '@pantomime/agent-protocol';
+import { LlmService } from '../llm/llm.service';
 import {
   ChatOrchestrator,
   type ChatOrchestrateResult,
@@ -20,17 +22,21 @@ export class RuntimeService {
   constructor(
     private readonly orchestrator: ChatOrchestrator,
     private readonly traces: RuntimeTraceService,
+    private readonly llm: LlmService,
   ) {}
 
-  async chat(
-    request: ChatRequest,
-    published?: PublishedManifest | null,
-  ): Promise<ChatResponse> {
+  async chat(request: ChatRequest): Promise<ChatResponse> {
     const result = await this.traces.runWithTurn(
       { request, channel: 'sync' },
-      () => this.orchestrator.run(request, {}, published),
+      () => this.orchestrator.run(request, {}),
     );
     return withEngineTagOnResponse(result);
+  }
+
+  classifyGoalContinuation(
+    request: GoalContinuationRequest,
+  ): Promise<GoalContinuationResponse> {
+    return this.llm.classifyGoalContinuation(request);
   }
 
   llmEnabled(): boolean {

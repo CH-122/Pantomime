@@ -26,7 +26,7 @@ CREATE INDEX IF NOT EXISTS idx_runtime_chat_turns_platform_started
 CREATE INDEX IF NOT EXISTS idx_runtime_chat_turns_session
   ON runtime_chat_turns ("sessionId", "startedAt" DESC);
 
-COMMENT ON TABLE runtime_chat_turns IS '一次 Chat 请求（sync/stream）的汇总行';
+COMMENT ON TABLE runtime_chat_turns IS '一次 Chat 请求（sync/stream）的汇总行；同任务多步用 taskId 关联（见 009）';
 
 CREATE TABLE IF NOT EXISTS runtime_chat_events (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),

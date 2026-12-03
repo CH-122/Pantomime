@@ -6,4 +6,5 @@
 export const Z_WIDGET_HOST = '2147483647';
 export const Z_CURSOR = '2147483645';
 export const Z_CURSOR_GHOST = '2147483644';
+/** 操作描边 + 宿主交互锁（须低于 Widget，高于页面） */
 export const Z_FOCUS_FRAME = '2147483643';

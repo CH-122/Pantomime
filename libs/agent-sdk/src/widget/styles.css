@@ -281,15 +281,16 @@
   border: 0;
 }
 
-/* 工具行：主流 Agent 式单行 chip，弱对比 */
+/* 执行步骤：轻量时间线（完成点 + 竖线，进行中与 status 同轨） */
 .agent-widget__activity {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  --aw-rail: 16px;
+  align-self: stretch;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   max-width: 100%;
   margin: 0;
-  padding: 4px 0;
+  padding: 2px 0 2px 2px;
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -297,51 +298,77 @@
   animation: agent-widget-activity-in 0.18s ease-out;
 }
 
+.agent-widget__activity-rail {
+  position: relative;
+  flex: 0 0 var(--aw-rail);
+  width: var(--aw-rail);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 5px;
+  align-self: stretch;
+  min-height: 100%;
+}
+
+/* 仅当下一项仍是步骤或进行中 status 时画竖线，避免穿进对话气泡 */
+.agent-widget__activity:has(+ .agent-widget__activity) .agent-widget__activity-rail::after,
+.agent-widget__activity:has(+ .agent-widget__status) .agent-widget__activity-rail::after {
+  content: "";
+  position: absolute;
+  top: 15px;
+  bottom: -6px;
+  left: 50%;
+  width: 1px;
+  background: #e2e8f0;
+  transform: translateX(-50%);
+}
+
 .agent-widget__activity-dot {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
   flex: 0 0 auto;
   border-radius: 50%;
-  background: #94a3b8;
+  background: #fff;
+  border: 2px solid #94a3b8;
+  box-sizing: border-box;
+  z-index: 1;
 }
 
-.agent-widget__activity-tool {
-  flex: 0 0 auto;
-  font-size: 12px;
-  font-weight: 600;
-  color: #475569;
-  letter-spacing: 0.01em;
-}
-
-.agent-widget__activity-tool::before {
-  content: "使用 ";
-  font-weight: 500;
-  color: var(--aw-muted);
+.agent-widget__activity-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 1px 0 6px;
 }
 
 .agent-widget__activity-detail {
-  flex: 1 1 auto;
-  min-width: 0;
   font-size: 12px;
-  line-height: 1.35;
-  color: var(--aw-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.5;
+  color: #475569;
+  white-space: normal;
+  overflow: visible;
+  word-break: break-word;
 }
 
-.agent-widget__activity-detail::before {
-  content: "·";
-  margin-right: 6px;
-  color: #cbd5e1;
+.agent-widget__activity-tool {
+  align-self: flex-start;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: #94a3b8;
+  letter-spacing: 0.01em;
 }
 
 @keyframes agent-widget-activity-in {
   from {
     opacity: 0;
+    transform: translateY(2px);
   }
   to {
     opacity: 1;
+    transform: translateY(0);
   }
 }
 
@@ -357,25 +384,47 @@
 }
 
 .agent-widget__status {
+  --aw-rail: 16px;
   align-self: stretch;
-  display: inline-flex;
-  align-items: center;
+  display: flex;
+  align-items: flex-start;
   gap: 8px;
-  margin-top: 2px;
-  padding: 6px 2px;
-  color: var(--aw-muted);
+  margin-top: 0;
+  padding: 2px 0 2px 2px;
+  color: #475569;
   font-size: 12px;
-  line-height: 1.3;
+  line-height: 1.5;
+}
+
+/* 接在步骤时间线后：同一左轨，转圈代替实心点 */
+.agent-widget__status-rail {
+  position: relative;
+  flex: 0 0 var(--aw-rail);
+  width: var(--aw-rail);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 4px;
+  align-self: stretch;
+}
+
+.agent-widget__status-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 1px 0 6px;
+  word-break: break-word;
 }
 
 .agent-widget__status-spin {
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
   flex: 0 0 auto;
   border: 1.5px solid #c9d2de;
   border-top-color: var(--aw-accent);
   border-radius: 50%;
   animation: agent-widget-spin 0.7s linear infinite;
+  z-index: 1;
+  box-sizing: border-box;
 }
 
 .agent-widget__typing {

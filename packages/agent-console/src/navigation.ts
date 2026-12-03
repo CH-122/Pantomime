@@ -4,7 +4,6 @@ export type SystemSection =
   | 'requirements'
   | 'code'
   | 'graph'
-  | 'manifest'
   | 'advanced'
   | 'traces';
 
@@ -21,7 +20,7 @@ export interface SystemNavGroup {
   items: SystemSectionNav[];
 }
 
-/** 侧栏分组：知识生产 → 治理剧本 → 预留 */
+/** 侧栏分组：知识生产 → 运维 → 预留 */
 export const SYSTEM_NAV_GROUPS: SystemNavGroup[] = [
   {
     id: 'home',
@@ -47,17 +46,6 @@ export const SYSTEM_NAV_GROUPS: SystemNavGroup[] = [
         id: 'graph',
         label: '图谱',
         description: '可视化功能拓扑与焦点相关边',
-      },
-    ],
-  },
-  {
-    id: 'governance',
-    label: '治理',
-    items: [
-      {
-        id: 'manifest',
-        label: '能力剧本',
-        description: '可选加速剧本（非通用主路径）',
       },
     ],
   },

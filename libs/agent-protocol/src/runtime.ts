@@ -1,10 +1,9 @@
-import type { ManifestStep } from './manifest';
 import type { AgentAct, AgentLoopState, PageSnapshot } from './snapshot';
 
-/** 运行时决策：单步 act / 完成 / 剧本执行 / 追问 / 回答 / 拒绝 */
+/** 运行时决策：单步 act / 完成 / 追问 / 回答 / 拒绝 / 深扫 */
 export type RuntimeDecision =
   | {
-      /** v2 主路径：执行一步后重新扫描再决策 */
+      /** 执行一步后重新扫描再决策 */
       type: 'act';
       act: AgentAct;
       confirmRequired?: boolean;
@@ -16,15 +15,11 @@ export type RuntimeDecision =
       type: 'done';
       summary?: string;
       args?: Record<string, unknown>;
-    }
-  | {
-      /** v1 兼容：整段 Manifest 步骤一次跑完 */
-      type: 'execute';
-      featureId: string;
-      args: Record<string, unknown>;
-      steps: ManifestStep[];
-      confirmRequired: boolean;
-      confirmMessage?: string;
+      /**
+       * 业务目标完成把握：verified 有证据；assumed 弱推断；unknown 仅动作已发出。
+       * 缺省按 assumed（兼容旧客户端）。
+       */
+      completion?: 'verified' | 'assumed' | 'unknown';
     }
   | { type: 'ask'; question: string; missingParams?: string[] }
   | { type: 'answer'; markdown: string; relatedFeatureIds?: string[] }
@@ -50,14 +45,20 @@ export interface ChatRequest {
   platformId: string;
   sessionId: string;
   message: string;
+  /**
+   * 同一任务目标（observe–act 闭环 / 追问续跑）共用的 id。
+   * 缺省时服务端仍按单次 Chat 记 turn；Console 列表会把无 taskId 的 turn 当作独立任务。
+   */
+  taskId?: string;
   context?: {
     currentRoute?: string;
     locale?: string;
     /** 当前页精简 a11y tree；有则走 v2 单步决策 */
     snapshot?: PageSnapshot;
     /**
-     * fingerprint 与会话缓存一致时，可只带 route/title/fingerprint（tree 可空），
-     * 服务端复用上一轮完整快照。
+     * fingerprint 与会话缓存一致时，可只带 route/title/fingerprint
+     *（tree=[]，不传 treeText/regionsText/textOutline），
+     * 服务端复用上一轮完整快照。enrich 或页变后不得 reuse。
      */
     snapshotReuse?: boolean;
     /** 已收集参数（跨轮保留） */
@@ -76,6 +77,36 @@ export interface ChatRequest {
 export interface ChatResponse {
   decision: RuntimeDecision;
   reply: string;
+  /**
+   * 客户端声明 snapshotReuse 但服务端缓存未命中或 fingerprint 不一致。
+   * SDK 应清空本地 fingerprint 并以全量 treeText 重发一次。
+   */
+  snapshotCacheMiss?: boolean;
+}
+
+/**
+ * ask 停住后：判断用户新话是续跑原目标，还是另开任务。
+ * 由意图模型语义判定，禁止业务词表。
+ */
+export type GoalContinuationMode = 'continue' | 'new_goal';
+
+export interface GoalContinuationRequest {
+  platformId: string;
+  sessionId: string;
+  message: string;
+  /** 仍在等待澄清的原目标 */
+  previousGoal: string;
+  /** 助手上一轮追问（可选，有则更准） */
+  previousQuestion?: string;
+  /** 不含当前 message 的短对话 */
+  conversation?: ConversationTurn[];
+}
+
+export interface GoalContinuationResponse {
+  mode: GoalContinuationMode;
+  confidence: number;
+  reason: string;
+  source: 'llm' | 'rules';
 }
 
 /**
@@ -87,6 +118,8 @@ export interface LoopCheckpoint {
   platformId: string;
   sessionId: string;
   goal: string;
+  /** 与 ChatRequest.taskId 对齐，跨页 / ask 续跑复用 */
+  taskId?: string;
   messages: Array<{ id: string; role: string; text: string }>;
   args: Record<string, unknown>;
   loop: AgentLoopState;

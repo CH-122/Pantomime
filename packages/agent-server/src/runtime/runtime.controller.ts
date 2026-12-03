@@ -13,6 +13,8 @@ import {
 import type {
   ChatRequest,
   ChatResponse,
+  GoalContinuationRequest,
+  GoalContinuationResponse,
   LoopCheckpoint,
 } from '@pantomime/agent-protocol';
 import type { Response } from 'express';
@@ -37,7 +39,7 @@ export class RuntimeController {
   status() {
     return {
       llmEnabled: this.runtime.llmEnabled(),
-      mode: this.runtime.llmEnabled() ? 'llm+rules-fallback' : 'rules-only',
+      mode: 'llm-required',
       chatProtocol: 'vercel-ai-ui-message-stream/v1',
       syncPath: '/v1/chat/sync',
     };
@@ -53,6 +55,23 @@ export class RuntimeController {
   @Post('chat/sync')
   async chatSync(@Body() body: ChatRequest): Promise<ChatResponse> {
     return this.runtime.chat(body);
+  }
+
+  /**
+   * ask/追问停住后：判 continue | new_goal。
+   * 有追问时也不默认用户在答追问。
+   */
+  @Post('chat/goal-continuation')
+  async goalContinuation(
+    @Body() body: GoalContinuationRequest,
+  ): Promise<GoalContinuationResponse> {
+    if (!body?.platformId?.trim() || !body?.sessionId?.trim()) {
+      throw new BadRequestException('platformId / sessionId required');
+    }
+    if (!body?.message?.trim() || !body?.previousGoal?.trim()) {
+      throw new BadRequestException('message / previousGoal required');
+    }
+    return this.runtime.classifyGoalContinuation(body);
   }
 
   /** 跨页/跨域闭环存档 */

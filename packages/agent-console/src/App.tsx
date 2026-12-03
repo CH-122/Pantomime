@@ -12,7 +12,6 @@ import { RequirementsPage } from './pages/RequirementsPage';
 import { DocumentPreviewPage } from './pages/DocumentPreviewPage';
 import { CodePage } from './pages/CodePage';
 import { GraphPage } from './pages/GraphPage';
-import { ManifestPage } from './pages/ManifestPage';
 import { AdvancedPage } from './pages/AdvancedPage';
 import { TracePage } from './pages/TracePage';
 
@@ -67,11 +66,19 @@ function SystemSectionPage() {
 
   if (!system) return <NotFoundSystem systemId={systemId} />;
 
-  // 旧「关系」书签 → 图谱（须在 isSystemSection 之前拦截）
+  // 旧「关系」书签 → 图谱；旧「能力剧本」→ 概览
   if (section === 'relations') {
     return (
       <Navigate
         to={`/systems/${encodeURIComponent(systemId)}/graph`}
+        replace
+      />
+    );
+  }
+  if (section === 'manifest') {
+    return (
+      <Navigate
+        to={`/systems/${encodeURIComponent(systemId)}/overview`}
         replace
       />
     );
@@ -96,9 +103,6 @@ function SystemSectionPage() {
       break;
     case 'graph':
       page = <GraphPage system={system} />;
-      break;
-    case 'manifest':
-      page = <ManifestPage system={system} />;
       break;
     case 'advanced':
       page = <AdvancedPage system={system} />;

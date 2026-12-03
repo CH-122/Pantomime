@@ -1,9 +1,10 @@
-/** Runtime Chat 运行日志 API */
+/** Runtime Chat 运行日志 API（列表按任务聚合） */
 
 export interface RuntimeTraceTurnListItem {
   id: string;
   platformId: string;
   sessionId: string;
+  taskId: string | null;
   channel: string;
   message: string;
   engine: string | null;
@@ -14,6 +15,8 @@ export interface RuntimeTraceTurnListItem {
   startedAt: string;
   finishedAt: string | null;
   durationMs: number | null;
+  /** 同任务下 Chat 步数 */
+  stepCount?: number;
 }
 
 export interface RuntimeTraceEvent {
@@ -25,9 +28,17 @@ export interface RuntimeTraceEvent {
   createdAt: string;
 }
 
-export interface RuntimeTraceTurnDetail extends RuntimeTraceTurnListItem {
+export interface RuntimeTraceStepDetail extends RuntimeTraceTurnListItem {
   reply: string | null;
   events: RuntimeTraceEvent[];
+}
+
+/** 任务详情：摘要 + 逐步 Chat */
+export interface RuntimeTraceTurnDetail extends RuntimeTraceTurnListItem {
+  reply: string | null;
+  steps: RuntimeTraceStepDetail[];
+  /** 兼容旧字段：无 steps 时可能仍带 events（不应再出现） */
+  events?: RuntimeTraceEvent[];
 }
 
 async function request<T>(
@@ -74,9 +85,29 @@ export function listRuntimeTraces(
   );
 }
 
-export function getRuntimeTrace(platformId: string, turnId: string) {
+export function getRuntimeTrace(platformId: string, taskOrTurnId: string) {
   return request<RuntimeTraceTurnDetail>(
     'GET',
-    `/v1/platforms/${encodeURIComponent(platformId)}/runtime/traces/${encodeURIComponent(turnId)}`,
+    `/v1/platforms/${encodeURIComponent(platformId)}/runtime/traces/${encodeURIComponent(taskOrTurnId)}`,
+  );
+}
+
+/** 清空运行日志；传 sessionId 时只清该会话 */
+export function clearRuntimeTraces(
+  platformId: string,
+  params?: { sessionId?: string },
+) {
+  const q = new URLSearchParams();
+  if (params?.sessionId) q.set('sessionId', params.sessionId);
+  const qs = q.toString();
+  return request<{
+    deletedTurns: number;
+    deletedEvents: number;
+    scope: string;
+  }>(
+    'DELETE',
+    `/v1/platforms/${encodeURIComponent(platformId)}/runtime/traces${
+      qs ? `?${qs}` : ''
+    }`,
   );
 }

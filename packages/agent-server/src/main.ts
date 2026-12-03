@@ -3,16 +3,18 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
+  if (!process.env.OPENAI_API_KEY?.trim()) {
+    throw new Error(
+      '必须配置 OPENAI_API_KEY：智能体决策依赖 LLM，已不再提供规则/剧本回退',
+    );
+  }
   const app = await NestFactory.create(AppModule);
   app.enableCors();
   const port = Number(process.env.PORT ?? 8787);
   await app.listen(port);
-  const llmOn = Boolean(process.env.OPENAI_API_KEY?.trim());
   console.log(`agent-server 已监听端口 :${port}`);
   console.log(
-    llmOn
-      ? `智能体决策：OpenAI 已启用（model=${process.env.OPENAI_MODEL || 'gpt-4o-mini'}）`
-      : '智能体决策：未配置 OPENAI_API_KEY，当前仅规则引擎（稍后可填 key 后重启）',
+    `智能体决策：OpenAI 已启用（model=${process.env.OPENAI_MODEL || 'gpt-4o-mini'}）`,
   );
 }
 

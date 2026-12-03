@@ -1,4 +1,4 @@
-/** 从标题生成图内稳定 featureId（非 Manifest 绑定） */
+/** 从标题生成图内稳定 featureId */
 export function featureIdFromTitle(title: string): string {
   const slug = title
     .trim()

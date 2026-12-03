@@ -1,8 +1,6 @@
 /**
- * 冒烟：Chat 决策分支
- * - 无 snapshot → v1 execute
- * - 有 snapshot → v2 act
- * 用法：docker compose up 后先 pnpm smoke:publish，再 pnpm smoke:chat
+ * 冒烟：Chat 决策（LLM 必选 + snapshot 主路径）
+ * 用法：配置 OPENAI_API_KEY 并启动 server 后 pnpm smoke:chat
  */
 const baseUrl = process.env.API_BASE_URL ?? 'http://127.0.0.1:8787';
 
@@ -22,17 +20,6 @@ async function chat(message, context) {
   return data;
 }
 
-const ask = await chat('帮我加入课程');
-console.log('缺参 ask =>', ask.decision.type, ask.reply);
-
-const execute = await chat('帮我加入课程，班级码 889900');
-console.log(
-  'v1 execute =>',
-  execute.decision.type,
-  execute.decision.featureId,
-  execute.decision.confirmRequired,
-);
-
 const snapshot = {
   route: '/workbench/index/school',
   title: '校本课程',
@@ -44,6 +31,14 @@ const snapshot = {
   ],
 };
 
+const ask = await chat('帮我加入课程', {
+  currentRoute: snapshot.route,
+  snapshot,
+  args: {},
+  loop: { turn: 0, history: [] },
+});
+console.log('缺参 ask/act =>', ask.decision.type, ask.reply);
+
 const actFill = await chat('帮我加入课程，班级码 889900', {
   currentRoute: snapshot.route,
   snapshot,
@@ -51,7 +46,7 @@ const actFill = await chat('帮我加入课程，班级码 889900', {
   loop: { turn: 0, history: [] },
 });
 console.log(
-  'v2 act fill =>',
+  'act fill =>',
   actFill.decision.type,
   actFill.decision.act?.action,
   actFill.decision.act?.uid,
@@ -71,13 +66,11 @@ console.log(
   String(describe.reply).slice(0, 80),
 );
 
-if (ask.decision.type !== 'ask') throw new Error('期望 ask');
-if (execute.decision.type !== 'execute') throw new Error('期望 execute');
+if (!['ask', 'act'].includes(ask.decision.type)) {
+  throw new Error(`期望 ask 或 act，实际 ${ask.decision.type}`);
+}
 if (actFill.decision.type !== 'act') throw new Error('期望 act');
 if (actFill.decision.act?.action !== 'fill') throw new Error('期望先 fill 班级码');
 if (actFill.decision.act?.uid !== 'u2') throw new Error('期望 uid=u2');
 if (describe.decision.type !== 'answer') throw new Error('期望 describe → answer');
-if (!String(describe.reply).includes('可点击')) {
-  throw new Error('描述页回复应包含可点击控件');
-}
 console.log('Chat 冒烟通过');

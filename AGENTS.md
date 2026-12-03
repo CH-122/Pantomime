@@ -30,7 +30,7 @@ Pantomime/
 │   ├── agent-protocol/   # @pantomime/agent-protocol  共享类型（无运行时）
 │   └── agent-sdk/        # @pantomime/agent-sdk       嵌入 Widget / 扫描 / 执行
 ├── packages/
-│   ├── agent-server/     # @pantomime/agent-server    NestJS：Chat + 治理 API
+│   ├── agent-server/     # @pantomime/agent-server    NestJS：Chat + 知识库 API
 │   └── agent-console/    # @pantomime/agent-console   系统知识库管理台
 ├── db/init/              # PostgreSQL 初始化 SQL（权威 schema）
 ├── docs/superpowers/     # specs / plans
@@ -40,10 +40,10 @@ Pantomime/
 
 | 包       | 改动时优先看                                                           |
 | -------- | ---------------------------------------------------------------------- |
-| protocol | `libs/agent-protocol/src/{snapshot,runtime,manifest,graph}.ts`         |
+| protocol | `libs/agent-protocol/src/{snapshot,runtime,knowledge,graph}.ts`        |
 | sdk      | `libs/agent-sdk/src/index.ts`、`mountAgentWidget.ts`、`AgentWidget.ts` |
-| server   | `packages/agent-server/src/{runtime,governance,llm}/`                  |
-| console  | `packages/agent-console/src/pages/`、`api.ts`                          |
+| server   | `packages/agent-server/src/{runtime,knowledge,llm}/`                   |
+| console  | `packages/agent-console/src/pages/`、`knowledgeApi.ts`                 |
 
 **构建顺序（必须遵守）：** protocol → server → console → sdk（根目录 `pnpm build` 已按此顺序）。
 
@@ -52,18 +52,18 @@ Pantomime/
 - Node.js 20+、pnpm（见根 `packageManager`）
 - 配置：`cp .env.example .env`，按需改 `DATABASE_URL` / `REDIS_URL` / `OPENAI_*`
 - **`REDIS_URL` 必填**（跨页 checkpoint / 对话摘要缓存）；未配置或连不上则 server 启动失败
+- **`OPENAI_API_KEY` 必填**；未配置则 server **启动失败**（决策依赖 LLM，无规则/剧本回退）
 
-| 命令                           | 用途                                 |
-| ------------------------------ | ------------------------------------ |
-| `pnpm install`                 | 安装                                 |
-| `pnpm build`                   | 全量有序构建                         |
-| `pnpm dev:server`              | Nest 热更新，默认 `:8787`            |
-| `pnpm dev:console`             | 管理台 `:8788`（依赖 server）        |
-| `pnpm dev:sdk`                 | SDK watch 构建                       |
-| `pnpm dev:sdk-demo`            | SDK 演示页约 `:8790`                 |
-| `pnpm smoke:publish`           | 健康检查 → 草稿 → 发布               |
-| `pnpm smoke:chat`              | `/v1/chat/sync` 冒烟（先跑 publish） |
-| `docker compose up -d --build` | postgres + redis + server            |
+| 命令                           | 用途                                      |
+| ------------------------------ | ----------------------------------------- |
+| `pnpm install`                 | 安装                                      |
+| `pnpm build`                   | 全量有序构建                              |
+| `pnpm dev:server`              | Nest 热更新，默认 `:8787`                 |
+| `pnpm dev:console`             | 管理台 `:8788`（依赖 server）             |
+| `pnpm dev:sdk`                 | SDK watch 构建                            |
+| `pnpm dev:sdk-demo`            | SDK 演示页约 `:8790`                      |
+| `pnpm smoke:chat`              | `/v1/chat/sync` 冒烟（需 LLM + 已启动） |
+| `docker compose up -d --build` | postgres + redis + server                 |
 
 单包：`pnpm --filter @pantomime/<pkg> build` / `typecheck`。
 
@@ -82,8 +82,8 @@ Pantomime/
 3. **观察—行动闭环**  
    扁平 `PageSnapshot` → `POST /v1/chat` → 单步 `act` → 再扫描。快照不够时服务端下发 `enrich`，SDK 深扫 regions 后重发。不要加业务同义词硬编码表。
 
-4. **治理与运行分离**  
-   Console / Governance 发布 Manifest；Runtime 用快照 +（可选）已发布能力决策。未配置 `OPENAI_API_KEY` 时走规则引擎。
+4. **知识与运行分离**  
+   Console 发布知识包（IA）；Runtime 用快照 +（可选）`iaNavPrior` 决策。**LLM 必选**；禁止依赖已删除的能力剧本（Manifest）。
 
 5. **数据库**  
    Schema 以 `db/init/*.sql` 为准。`TYPEORM_SYNC` 默认 `false`；仅本地缺表调试可临时打开，不要当常规方案。  
@@ -106,12 +106,11 @@ Pantomime/
 
 | `decision.type`  | 含义                        |
 | ---------------- | --------------------------- |
-| `act`            | 执行一步页面操作            |
-| `enrich`         | 客户端深扫后重发            |
-| `answer` / `ask` | 回答或追问                  |
-| `done`           | 本轮结束                    |
-| `execute`        | 兼容 v1：整段 Manifest 步骤 |
-| `refuse`         | 拒绝执行                    |
+| `act`            | 执行一步页面操作 |
+| `enrich`         | 客户端深扫后重发 |
+| `answer` / `ask` | 回答或追问       |
+| `done`           | 本轮结束         |
+| `refuse`         | 拒绝执行         |
 
 流式：`POST /v1/chat`（Widget）。同步/冒烟：`POST /v1/chat/sync`。
 
@@ -130,7 +129,6 @@ Pantomime/
 | 新增/改决策类型或快照字段     | `libs/agent-protocol` → server + sdk                                                                                                                         |
 | 扫描 / 执行 / 悬浮球交互      | `libs/agent-sdk`                                                                                                                                             |
 | Chat 编排、LLM、enrich 启发式 | `packages/agent-server/src/{runtime,llm}`                                                                                                                    |
-| 草稿/发布 Manifest            | `packages/agent-server/src/governance` + console Manifest 页                                                                                                 |
 | 平台知识库 / IA 图谱          | 先读 `docs/superpowers/specs/2026-12-02-knowledge-ia-graph-direction.md`；协议 `knowledge.ts` → `packages/agent-server/src/knowledge/` + console 文档/图谱页 |
 | 表结构                        | `db/init/*.sql`（并同步 Entity）                                                                                                                             |
 | 行为设计说明                  | `docs/superpowers/specs/`（大改先补/更新 spec）                                                                                                              |

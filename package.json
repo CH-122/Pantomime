@@ -9,7 +9,6 @@
     "dev:sdk-demo": "pnpm --filter @pantomime/agent-sdk dev:demo",
     "dev:sdk": "pnpm --filter @pantomime/agent-sdk build:watch",
     "start:server": "pnpm --filter @pantomime/agent-server start",
-    "smoke:publish": "node scripts/smoke-publish.mjs",
     "smoke:chat": "node scripts/smoke-chat.mjs"
   }
 }

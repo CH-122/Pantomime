@@ -1,4 +1,10 @@
-import type { ChatRequest, ChatResponse, RuntimeDecision } from '@pantomime/agent-protocol';
+import type {
+  ChatRequest,
+  ChatResponse,
+  GoalContinuationRequest,
+  GoalContinuationResponse,
+  RuntimeDecision,
+} from '@pantomime/agent-protocol';
 
 export interface StreamStatusPayload {
   phase?: string;
@@ -67,6 +73,7 @@ export async function streamChat(
   let streamedText = '';
   let decision: RuntimeDecision | null = null;
   let replyFromData = '';
+  let cacheMissFromData = false;
 
   await readUiMessageSse(res.body, (part) => {
     const type = String(part.type || '');
@@ -109,6 +116,7 @@ export async function streamChat(
       const payload = part.data as ChatResponse;
       if (payload?.decision) decision = payload.decision;
       if (payload?.reply) replyFromData = payload.reply;
+      if (payload?.snapshotCacheMiss) cacheMissFromData = true;
       handlers.onData?.('chat-response', part.data);
       return;
     }
@@ -135,6 +143,7 @@ export async function streamChat(
     decision,
     reply,
     streamedText,
+    snapshotCacheMiss: cacheMissFromData,
   };
 }
 
@@ -166,14 +175,45 @@ export async function postChatSync(
   return data as ChatResponse;
 }
 
+/** ask/追问后：判 continue | new_goal（意图模型；失败由调用方兜底） */
+export async function postGoalContinuation(
+  apiBaseUrl: string,
+  body: GoalContinuationRequest,
+): Promise<GoalContinuationResponse> {
+  const base = apiBaseUrl.replace(/\/$/, '');
+  const res = await fetch(`${base}/v1/chat/goal-continuation`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+  if (!res.ok) {
+    throw new Error(
+      `Goal continuation 失败：${res.status} ${
+        typeof data === 'string' ? data : JSON.stringify(data)
+      }`,
+    );
+  }
+  return data as GoalContinuationResponse;
+}
+
 function summarizeDecision(decision: RuntimeDecision): string {
   if (decision.type === 'answer') return decision.markdown;
   if (decision.type === 'ask') return decision.question;
   if (decision.type === 'refuse') return decision.reason;
   if (decision.type === 'done') return decision.summary || '完成';
   if (decision.type === 'act') return decision.act.description || decision.act.action;
-  if (decision.type === 'execute') return `执行 ${decision.featureId}`;
-  if (decision.type === 'enrich') return decision.reason || '升级页面扫描';
+  if (decision.type === 'enrich') {
+    return decision.reason || '补充查看页面结构';
+  }
   return '';
 }
 

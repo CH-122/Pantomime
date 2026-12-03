@@ -266,8 +266,8 @@ export interface KnowledgePlanResult {
 }
 
 /**
- * Runtime 只读投影：IA 粗导航 / 回答依据。
- * 执行层仍以 PageSnapshot 为准；本结构不得替代 act.uid。
+ * Runtime 只读投影：页面路径导航 + 该页大致有哪些功能。
+ * 具体 click/fill/hover 仍以 PageSnapshot 为准；本结构不得替代 act.uid。
  */
 export interface KnowledgeAgentProjection {
   platformId: string;
@@ -276,8 +276,23 @@ export interface KnowledgeAgentProjection {
   planIntent?: KnowledgePlanIntent;
   matchedFeatureId?: string;
   matchedTitle?: string;
-  /** 当前 route 与 hintedPath 弱对齐时为 true */
+  /**
+   * 当前 route 与 hintedPath **精确**对齐时为 true。
+   * 仅此可作为「已在目标页」信号；禁止用松前缀匹配停探。
+   */
   onTargetRoute?: boolean;
+  /** 弱前缀命中：只供导航候选排序，不得当作已抵达 */
+  routeHintMatched?: boolean;
+  /**
+   * 目标能力在 snapshot 里应对齐的控件语义（通常 = matchedTitle）。
+   * 仅提示名称，不是 uid。
+   */
+  targetControlHint?: string;
+  /**
+   * 当前相关页上「大致有哪些功能」的标题清单（粗粒度，来自图谱 contains）。
+   * 用于知道页内能力分布；真正点哪个控件仍看 a11y 树。
+   */
+  pageFeatureTitles?: string[];
   features: Array<{
     featureId: string;
     title: string;
@@ -285,6 +300,10 @@ export interface KnowledgeAgentProjection {
     prerequisites: string[];
     related: string[];
   }>;
+  /**
+   * 仅页面/模块级导航提示（带 routePath 优先）。
+   * 不要把页内 Feature（如「加入课程」按钮）塞进来当「入口页」。
+   */
   entryHints: Array<{
     featureId: string;
     label: string;

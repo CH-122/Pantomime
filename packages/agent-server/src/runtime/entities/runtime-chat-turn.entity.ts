@@ -8,6 +8,7 @@ import {
 @Entity({ name: 'runtime_chat_turns' })
 @Index(['platformId', 'startedAt'])
 @Index(['sessionId', 'startedAt'])
+@Index(['platformId', 'taskId', 'startedAt'])
 export class RuntimeChatTurnEntity {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -17,6 +18,10 @@ export class RuntimeChatTurnEntity {
 
   @Column({ type: 'varchar', length: 128 })
   sessionId!: string;
+
+  /** 同一任务目标多步共用；可空（旧数据 / 未带 taskId 的客户端） */
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  taskId!: string | null;
 
   @Column({ type: 'varchar', length: 16, default: 'sync' })
   channel!: string;

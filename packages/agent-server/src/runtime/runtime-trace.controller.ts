@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Query } from '@nestjs/common';
+import { Controller, Delete, Get, Param, Query } from '@nestjs/common';
 import { RuntimeTraceService } from './runtime-trace.service';
 
 @Controller('v1/platforms/:platformId/runtime/traces')
@@ -22,6 +22,16 @@ export class RuntimeTraceController {
     });
   }
 
+  /** 清空运行日志：有 sessionId 只清该会话，否则清本平台全部 */
+  @Delete()
+  clear(
+    @Param('platformId') platformId: string,
+    @Query('sessionId') sessionId?: string,
+  ) {
+    return this.traces.clearTurns({ platformId, sessionId });
+  }
+
+  /** id = taskId，或无 taskId 时的 turn.id */
   @Get(':turnId')
   get(
     @Param('platformId') platformId: string,

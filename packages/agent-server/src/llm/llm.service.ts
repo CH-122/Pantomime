@@ -3,8 +3,9 @@ import type {
   AgentAct,
   ChatRequest,
   ChatResponse,
+  GoalContinuationRequest,
+  GoalContinuationResponse,
   KnowledgeAgentProjection,
-  PublishedManifest,
   RuntimeDecision,
   Sensitivity,
 } from '@pantomime/agent-protocol';
@@ -18,6 +19,7 @@ import {
   budgetExceededResponse,
   exploreStreakExceededResponse,
 } from '../runtime/act-budget';
+import { guardPrematureDone } from '../runtime/act-outcome';
 import {
   parseRouteIntent,
   type RouteIntent,
@@ -47,6 +49,17 @@ import {
   applyMutationModeGuard,
   inferMutationMode,
 } from './mutation-mode';
+import {
+  applyRepeatActGuard,
+  goalLooksAlreadySatisfied,
+} from './repeat-act-guard';
+import {
+  applyContinuationConfidenceGuard,
+  buildGoalContinuationSystemPrompt,
+  buildGoalContinuationUserPayload,
+  classifyGoalContinuationByRules,
+  parseGoalContinuationMode,
+} from './goal-continuation';
 import {
   buildIntentSystemPrompt,
   buildIntentUserPayload,
@@ -131,6 +144,56 @@ export class LlmService {
   }
 
   /**
+   * ask/追问停住后：判 continue | new_goal。
+   * 有追问 ≠ 下一句在答追问；模型不可用时走形态规则（偏 new_goal）。
+   */
+  async classifyGoalContinuation(
+    request: GoalContinuationRequest,
+  ): Promise<GoalContinuationResponse> {
+    const rules = classifyGoalContinuationByRules(request);
+    if (!this.isEnabled()) {
+      return applyContinuationConfidenceGuard(rules);
+    }
+
+    try {
+      const result = await this.openai.chat(
+        [
+          { role: 'system', content: buildGoalContinuationSystemPrompt() },
+          {
+            role: 'user',
+            content: buildGoalContinuationUserPayload(request),
+          },
+        ],
+        { temperature: 0, json: true, purpose: 'classify_goal_continuation' },
+      );
+      const parsed = parseJsonObject(result.content) as {
+        mode?: string;
+        confidence?: number;
+        reason?: string;
+      };
+      const mode = parseGoalContinuationMode(parsed.mode) ?? rules.mode;
+      const confidence = clamp01(Number(parsed.confidence ?? 0.7));
+      const reason = String(parsed.reason || '模型语义分类').trim();
+      this.logger.log(
+        `任务承接 mode=${mode} confidence=${confidence} model=${result.model}`,
+      );
+      return applyContinuationConfidenceGuard({
+        mode,
+        confidence,
+        reason,
+        source: 'llm',
+      });
+    } catch (err) {
+      this.logger.warn(
+        `任务承接分类失败，用规则：${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return applyContinuationConfidenceGuard(rules);
+    }
+  }
+
+  /**
    * 语义意图分类（不依赖正则）。
    * 操作闭环中（turn>0）直接视为 operate，避免重复分类。
    */
@@ -184,15 +247,24 @@ export class LlmService {
    */
   async decideAct(
     request: ChatRequest,
-    published: PublishedManifest | null,
     intent: RouteIntent,
     iaNavPrior?: KnowledgeAgentProjection | null,
   ): Promise<LlmDecideResult> {
-    const resolvedSnap = await resolveRequestSnapshot(this.kv, request);
-    if (resolvedSnap) {
+    const resolved = await resolveRequestSnapshot(this.kv, request);
+    if (resolved.snapshotCacheMiss) {
+      return {
+        intent,
+        response: {
+          decision: { type: 'answer', markdown: '' },
+          reply: '',
+          snapshotCacheMiss: true,
+        },
+      };
+    }
+    if (resolved.snapshot) {
       request.context = {
         ...(request.context ?? {}),
-        snapshot: resolvedSnap,
+        snapshot: resolved.snapshot,
       };
     }
 
@@ -201,6 +273,24 @@ export class LlmService {
     if (overBudget) {
       return { intent, response: overBudget };
     }
+    const alreadyDoneReply = goalLooksAlreadySatisfied(
+      request.message,
+      request.context?.snapshot,
+    );
+    if (alreadyDoneReply) {
+      return {
+        intent,
+        response: {
+          decision: {
+            type: 'done',
+            summary: '目标内容已在页面上生效',
+            completion: 'verified',
+          },
+          reply: alreadyDoneReply,
+        },
+      };
+    }
+
     const overExplore = exploreStreakExceededResponse(request.context?.loop);
     if (overExplore) {
       return { intent, response: overExplore };
@@ -237,7 +327,6 @@ export class LlmService {
           role: 'user',
           content: buildActUserPayload(
             request,
-            published,
             intent,
             conversation,
             snapshotProj,
@@ -263,7 +352,7 @@ export class LlmService {
         err instanceof RecoverableActError
       ) {
         this.logger.warn(
-          `决策不可执行（${err instanceof Error ? err.message : String(err)}），改为探索，避免回退规则引擎`,
+          `决策不可执行（${err instanceof Error ? err.message : String(err)}），改为探索`,
         );
         normalized = {
           decision: {
@@ -296,11 +385,23 @@ export class LlmService {
         `变更形态守卫：mutationMode=${inferMutationMode(request.message)} 纠正冲突入口`,
       );
     }
-    const explored = applyExploreFallback(request, finalIntent, guarded);
-    if (explored !== guarded) {
+    const repeatGuarded = applyRepeatActGuard(request, finalIntent, guarded);
+    if (repeatGuarded !== guarded) {
+      this.logger.log('连点守卫：同一 uid 已试过，改为换控件或追问');
+    }
+    const explored = applyExploreFallback(
+      request,
+      finalIntent,
+      repeatGuarded,
+    );
+    if (explored !== repeatGuarded) {
       this.logger.log('探索兜底：将过早结论改为主动 hover/click 尝试');
     }
-    const response = scrubLeakyOperateReply(finalIntent, explored);
+    const outcomeGuarded = guardPrematureDone(request, explored);
+    if (outcomeGuarded !== explored) {
+      this.logger.log('结果核验：提交后无证据的 done 已降为 ask');
+    }
+    const response = scrubLeakyOperateReply(finalIntent, outcomeGuarded);
     return {
       intent: finalIntent,
       response: ensureActConfirmFlags(response, request),
@@ -335,7 +436,12 @@ function scrubLeakyOperateReply(
 ): ChatResponse {
   if (intent !== 'operate' && intent !== 'navigate') return response;
   const reply = response.reply || '';
-  if (!/knownFeatures|snapshot\.tree|"uid"\s*:/i.test(reply)) {
+  const leaksInternals =
+    /snapshot\.tree|"uid"\s*:/i.test(reply) ||
+    /图谱|先验|知识库|iaNavPrior|pageNav|扁平|快照|深扫|a11y|enrich|regions|治理台|嵌入端|规则引擎|模型配置|模型服务/i.test(
+      reply,
+    );
+  if (!leaksInternals) {
     return response;
   }
 
@@ -346,6 +452,10 @@ function scrubLeakyOperateReply(
       `正在执行：${response.decision.act.action}`;
   } else if (response.decision.type === 'done') {
     fallback = response.decision.summary?.trim() || '相关步骤已完成。';
+  } else if (response.decision.type === 'enrich') {
+    fallback =
+      response.decision.reason?.trim() ||
+      '当前页面信息还不完整，我先补充查看页面结构，再继续。';
   }
   return { ...response, reply: fallback };
 }
@@ -407,11 +517,21 @@ function normalizeDecision(
   }
 
   if (type === 'done') {
+    const completionRaw = String(
+      (raw as { completion?: unknown }).completion || '',
+    ).toLowerCase();
+    const completion =
+      completionRaw === 'verified' ||
+      completionRaw === 'assumed' ||
+      completionRaw === 'unknown'
+        ? completionRaw
+        : undefined;
     return {
       decision: {
         type: 'done',
         summary: String(raw.summary || reply || '已完成'),
         args: mergedArgs,
+        completion,
       },
       reply: reply || String(raw.summary || '已完成'),
     };
@@ -542,7 +662,7 @@ function normalizeUid(value: unknown): string {
     .replace(/^#+/, '');
 }
 
-/** 模型输出的单步不可直接执行，应探索续跑，勿整单回退规则引擎 */
+/** 模型输出的单步不可直接执行，应探索续跑 */
 class RecoverableActError extends Error {
   constructor(message: string) {
     super(message);

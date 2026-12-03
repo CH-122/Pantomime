@@ -16,7 +16,6 @@ export type RiskClass =
   | 'pay'
   | 'submit'
   | 'hostInvoke'
-  | 'execute'
   | 'sensitive';
 
 const SEND_RE =
@@ -30,16 +29,15 @@ const NAV_RE =
 const SUBMIT_RE =
   /同意|开通|签约|授权|确认提交|确认发送|确认下单|agree|authorize|开通服务/i;
 
-/** 点「本会话允许」时一并放行的捆绑，避免 navigate ↔ sensitive 来回弹窗 */
+/** 本会话允许仅放行同类；不再捆绑 navigate↔sensitive / send↔submit */
 const GRANT_BUNDLES: Record<RiskClass, readonly RiskClass[]> = {
-  navigate: ['navigate', 'sensitive'],
-  sensitive: ['navigate', 'sensitive'],
-  send: ['send', 'submit'],
-  submit: ['submit', 'send'],
+  navigate: ['navigate'],
+  sensitive: ['sensitive'],
+  send: ['send'],
+  submit: ['submit'],
   delete: ['delete'],
   pay: ['pay'],
   hostInvoke: ['hostInvoke'],
-  execute: ['execute'],
 };
 
 const ALL_RISKS: readonly RiskClass[] = [
@@ -49,7 +47,6 @@ const ALL_RISKS: readonly RiskClass[] = [
   'pay',
   'submit',
   'hostInvoke',
-  'execute',
   'sensitive',
 ];
 
@@ -81,7 +78,6 @@ export function riskClassLabel(risk: RiskClass): string {
     pay: '支付',
     submit: '确认类操作',
     hostInvoke: '宿主动作',
-    execute: '剧本执行',
     sensitive: '敏感操作',
   };
   return map[risk];
@@ -102,7 +98,16 @@ export function buildConfirmMessage(
   if (serverMessage?.trim()) return serverMessage.trim();
   const detail =
     act.description?.trim() || act.route || act.hostAction || act.action;
-  return `即将执行敏感操作（${riskClassLabel(risk)}）：${detail}`;
+  const parts = [`即将执行敏感操作（${riskClassLabel(risk)}）：${detail}`];
+  if (act.action) parts.push(`动作=${act.action}`);
+  if (act.uid) parts.push(`对象=#${act.uid}`);
+  if (act.route) parts.push(`路由=${act.route}`);
+  if (act.hostAction) parts.push(`宿主=${act.hostAction}`);
+  if (act.text != null && String(act.text).trim()) {
+    const t = String(act.text);
+    parts.push(`参数=${t.length > 24 ? `${t.slice(0, 24)}…` : t}`);
+  }
+  return parts.join(' · ');
 }
 
 function storageKey(platformId: string, sessionId: string): string {

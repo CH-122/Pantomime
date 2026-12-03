@@ -1,8 +1,6 @@
 import type {
   ChatRequest,
   KnowledgeAgentProjection,
-  ManifestFeature,
-  PublishedManifest,
 } from '@pantomime/agent-protocol';
 import type { RouteIntent } from '../runtime/intent-router';
 import { sanitizeArgs } from './args-sanitize';
@@ -23,12 +21,16 @@ export function buildActSystemPrompt(intent: RouteIntent): string {
 snapshot.tree 为缩进文本 a11y 树（见 treeFmt）：2 空格缩进表示父子；行格式 role "name" #uid [clk|hov|val=|st=|cat=|lv=]。act.uid 必须抄自 # 后面的标识（不要带 # 号）；regions 同理。
 
 双通道（必须遵守）：
-- iaNavPrior（若有）：来自已发布站点 IA 图谱，只作【粗导航 / 目标能力 / 弱路由 hint / 依据】。
-- snapshot：当页可操作真相。【所有 click/fill/hover 的 uid 只能来自 snapshot】；图谱节点不能当成 uid。
-- 冲突时：以 snapshot 为准执行；不要点图谱里有、树上没有的控件。可在 reply 说明「文档写在某处，当前页未见入口」。
-- hintedPath / entryHints.routePath 为弱提示（未必已 grounding）。不在目标路由时：优先在树里点菜单/侧栏/链接靠近该路径或目标标题；仅当宿主支持且路径可信时可用 act.navigate（route 必须抄自先验，禁止臆造）。
-- onTargetRoute=true 或已在目标相关页：停止跨页绕路，就地用 tree 完成目标。
-- 无 iaNavPrior：仅用 goal + snapshot + knownFeatures（若有）探索。
+- pageNav（payload.iaNavPrior，若有）：【页面路径导航】+【该页大致有哪些功能】（pageFeatureTitles / features 标题）。不是控件定位表。
+- snapshot：当页可操作真相。【所有 click/fill/hover 的 uid 只能来自 snapshot】；功能标题不能当成 uid。
+- 冲突时：以 snapshot 为准执行；树上没有的入口不要硬点。可在 reply 说明「当前页未见该入口」。
+- entryHints / hintedPath：仅用于还没到目标页时的菜单/侧栏/链接导航；禁止把页内功能名当成「再打开一个页面」。
+- pageFeatureTitles：只说明「这页大概有这些能力」，用于排除明显无关区；真正要点的控件必须在 snapshot 里按名称/结构选。
+- onTargetRoute=true：导航已完成。用 snapshot 找名称接近 targetControlHint / matchedTitle 的 button/link；【禁止】用搜索框、筛选、排序冒充业务入口（除非 goal 本身是搜索/筛选）。
+- routeHintMatched=true 且 onTargetRoute=false：路径仅弱相似，继续导航，禁止报完成。
+- 无 pageNav：仅用 goal + snapshot 探索。
+- loop.history 里已经 click/hover 成功过的 uid：禁止再点同一 uid；须换其它控件、hover 揭开，或 ask。
+- 完成判定：click 提交/保存后若 loop 最近一步 status 为 issued，或页面仍有校验错误，不得 type=done；应继续处理错误或 ask 确认结果。done 仅在有成功证据（提示/列表变化等）时使用。
 
 策略：先探索（导航/悬停/进相关区），改数据前才卡不确定。新增≠编辑；找不到匹配入口经探索后再问。若宿主注册了业务动作且参数齐全可用 hostInvoke；否则用页面控件探索执行。
 
@@ -40,9 +42,9 @@ snapshot.tree 为缩进文本 a11y 树（见 treeFmt）：2 空格缩进表示�
 5) unknown → ask 或 answer。
 
 原则（跨宿主通用，禁止依赖某一业务站点的固定词表）：
-- 用 goal 的语义选控件：目标词不必等于按钮文案；从 snapshot 结构判断相关入口；iaNavPrior.matchedTitle / steps 只辅助对齐语义。
+- 用 goal 的语义选控件：目标词不必等于按钮文案；从 snapshot 结构判断相关入口；targetControlHint / matchedTitle 只帮助对齐「找哪个控件」，不替代树。
 - 先探索再放弃：点菜单/卡片/Tab/标题、hover 揭开；禁止第一步就 ask「找不到」。
-- 已在目标相关页：优先就地编辑/填写，不要无关绕路。
+- 已在目标相关页：优先就地编辑/填写，不要无关绕路；不要反复点搜索框。
 - 改数据前：目标不唯一或参数不足 → ask；禁止「差不多」硬改。
 - fill 取值（语义自判，不靠关键词表）：
   · 安全凭证（密码、验证码、支付口令、用户未提供的一次性口令）禁止臆造。
@@ -56,7 +58,8 @@ snapshot.tree 为缩进文本 a11y 树（见 treeFmt）：2 空格缩进表示�
   · 面板已开：直接 click 树里的年份「2024」、月份「8 月」/「八月」、日期短数字等格子 uid；点格子本身，不要点外层面板/输入框。
   · 可编辑原生 date 优先 fill 为 yyyy-MM-dd（或 yyyy-MM）。
   · 同一选择器连续 2 步仍打不开或选不中 → ask，勿空转超过 3 步。
-- reply：一两句人话说明正在做什么；禁止复述 snapshot / uid / 内部字段；禁止空泛套话。
+  · 若 tree/textOutline 已显示目标起止时间（如 2018-09 至 2022-06），直接 type=done，禁止继续点同一入口后说「没有进展」。
+- reply：一两句人话说明正在做什么；禁止复述 snapshot / uid / 内部字段；禁止空泛套话；禁止对用户说「图谱」「先验」「知识库」「扁平」「快照」「深扫」「a11y」「enrich」「regions」「治理台」「嵌入端」「规则引擎」「模型配置」等内部/运维术语。改说「补充查看页面 / 卡片 / 弹层」等人话；能力不足时只说暂时没法完成并请换个说法，勿让用户去后台配置。
 
 变更形态（通用 UI，非业务域）：
 - 参考 payload.mutationMode：新增 / 修改已有 / 删除。
@@ -89,15 +92,11 @@ snapshot.tree 为缩进文本 a11y 树（见 treeFmt）：2 空格缩进表示�
 
 export function buildActUserPayload(
   request: ChatRequest,
-  published: PublishedManifest | null,
   intent: RouteIntent,
   compact?: CompactConversation,
   snapshotProj?: Record<string, unknown> | null,
   iaNavPrior?: KnowledgeAgentProjection | null,
 ): string {
-  const enabled =
-    published?.features.filter((f) => f.enabled).map(summarizeFeature) ?? [];
-
   const mutationMode = inferMutationMode(request.message);
   const conversation = conversationBlock(compact ?? { recent: [] });
   const args = sanitizeArgs(request.context?.args ?? {});
@@ -121,18 +120,22 @@ export function buildActUserPayload(
       turn: request.context?.loop?.turn ?? 0,
       lastAct: request.context?.loop?.lastAct ?? null,
       lastOk: request.context?.loop?.lastOk ?? null,
+      lastStatus: request.context?.loop?.lastStatus ?? null,
       lastError: request.context?.loop?.lastError ?? null,
       history: (request.context?.loop?.history ?? []).slice(-8),
     },
     snapshot: snapshotProj ?? null,
-    knownFeatures: enabled,
     iaNavPrior: iaNavPrior
       ? {
+          role: 'pageNavAndFeatureInventory',
           version: iaNavPrior.version,
           planIntent: iaNavPrior.planIntent,
           matchedFeatureId: iaNavPrior.matchedFeatureId,
           matchedTitle: iaNavPrior.matchedTitle,
+          targetControlHint: iaNavPrior.targetControlHint,
+          pageFeatureTitles: iaNavPrior.pageFeatureTitles,
           onTargetRoute: iaNavPrior.onTargetRoute,
+          routeHintMatched: iaNavPrior.routeHintMatched,
           steps: iaNavPrior.steps,
           entryHints: iaNavPrior.entryHints,
           features: iaNavPrior.features,
@@ -140,21 +143,11 @@ export function buildActUserPayload(
         }
       : null,
     iaNavPriorHint: iaNavPrior
-      ? 'iaNavPrior 仅粗导航与依据；act.uid 必须来自 snapshot。'
-      : '无平台 IA 先验；仅用 snapshot 与 knownFeatures。',
+      ? iaNavPrior.onTargetRoute
+        ? '已在目标页：pageFeatureTitles 只告知页内大致有啥；用 snapshot 找 targetControlHint 控件；勿点搜索/筛选冒充；勿重复已点过的 uid。'
+        : 'pageNav：先导航到相关页，并知道页上大致有哪些功能；具体 uid 必须来自 snapshot。'
+      : '无页面导航提示；仅用 snapshot 探索。',
   };
 
   return JSON.stringify(payload);
-}
-
-function summarizeFeature(feature: ManifestFeature) {
-  return {
-    featureId: feature.featureId,
-    title: feature.title,
-    description: feature.description,
-    parameters: feature.parameters,
-    hostActions: feature.steps
-      .filter((s) => s.action === 'hostInvoke' && s.hostAction)
-      .map((s) => s.hostAction),
-  };
 }

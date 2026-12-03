@@ -1,15 +1,4 @@
 export type {
-  Sensitivity,
-  StepAction,
-  ManifestStep,
-  ManifestFeature,
-  PublishedManifest,
-  FullDraft,
-  PatchOp,
-  PatchDraft,
-} from './manifest';
-
-export type {
   UIGraphControl,
   UIGraphRoute,
   UIGraph,
@@ -60,6 +49,7 @@ export type {
 } from './knowledge';
 
 export type {
+  Sensitivity,
   A11yRole,
   A11yCategory,
   A11yNode,
@@ -69,14 +59,30 @@ export type {
   PageSnapshot,
   AgentActAction,
   AgentAct,
+  ActResultStatus,
+  ActHistoryEntry,
   AgentLoopState,
 } from './snapshot';
+
+export {
+  SNAPSHOT_TREE_FORMAT,
+  encodeA11yTree,
+  decodeA11yTree,
+  encodeRegions,
+  decodeRegions,
+  toWireSnapshot,
+  normalizeWireSnapshot,
+} from './snapshot-wire';
+export type { ToWireSnapshotOptions } from './snapshot-wire';
 
 export type {
   RuntimeDecision,
   ConversationTurn,
   ChatRequest,
   ChatResponse,
+  GoalContinuationMode,
+  GoalContinuationRequest,
+  GoalContinuationResponse,
   LoopCheckpoint,
   AgentEmbedOptions,
 } from './runtime';

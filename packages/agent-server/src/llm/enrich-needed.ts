@@ -9,15 +9,20 @@ import type { RouteIntent } from '../runtime/intent-router';
 const MAX_ENRICH = 2;
 
 /**
- * 扁平快照是否不够用 → 需要 SDK 深扫 regions。
+ * 页面结构信息是否不够用 → 需要 SDK 补充扫描 regions。
  * 判定保持通用：截断 / 探索无进展 / 存在悬停线索但操作仍推进不了。
- * 不用业务同义词表。
+ * 不用业务同义词表。`reason` 仅内部日志；`reply` 给人看。
  */
 export function evaluateEnrichNeed(
   request: ChatRequest,
   intent: RouteIntent,
 ): EnrichNeed {
-  const empty: EnrichNeed = { needed: false, reason: '', focus: [] };
+  const empty: EnrichNeed = {
+    needed: false,
+    reason: '',
+    reply: '',
+    focus: [],
+  };
   if (intent !== 'operate' && intent !== 'navigate') return empty;
 
   const snap = request.context?.snapshot;
@@ -42,16 +47,17 @@ export function evaluateEnrichNeed(
     ['hover', 'click', 'waitFor'].includes(h.act.action),
   ).length;
 
-  // 已有足够可见操作入口时，交给 LLM / 通用探索，不必深扫
+  // 已有足够可见操作入口时，交给 LLM / 通用探索，不必补扫
   if (visibleActions.length >= 3 && !snap.truncated) {
     return empty;
   }
 
-  // 快照几乎没有可点短操作，且疑似有悬停层 → 升级
+  // 几乎没有可点短操作，且疑似有悬停层 → 升级
   if (visibleActions.length === 0 && hasHoverHidden) {
     return {
       needed: true,
-      reason: '扁平快照可见操作很少，但存在悬停条件动作，升级区域结构',
+      reason: 'visible_actions_low_hover_hints',
+      reply: '页面上还有未展开的操作，我先补充查看卡片和悬停区域，再继续。',
       focus,
     };
   }
@@ -59,7 +65,8 @@ export function evaluateEnrichNeed(
   if (exploreCount >= 2 && visibleActions.length <= 1) {
     return {
       needed: true,
-      reason: '探索后可点入口仍不足，升级区域结构',
+      reason: 'explore_stuck_few_actions',
+      reply: '可操作入口还不清楚，我先补充查看页面结构，再继续。',
       focus,
     };
   }
@@ -67,7 +74,8 @@ export function evaluateEnrichNeed(
   if (snap.truncated && visibleActions.length <= 2) {
     return {
       needed: true,
-      reason: '快照已截断且可见操作偏少，升级深扫',
+      reason: 'snapshot_truncated_few_actions',
+      reply: '当前页面信息还不完整，我先补充查看页面结构，再继续。',
       focus,
     };
   }
@@ -77,19 +85,24 @@ export function evaluateEnrichNeed(
 
 export interface EnrichNeed {
   needed: boolean;
+  /** 内部诊断码 / 日志用，不对用户展示 */
   reason: string;
+  /** 用户可见说明 */
+  reply: string;
   focus: string[];
 }
 
 export function buildEnrichResponse(need: EnrichNeed): ChatResponse {
   const decision: RuntimeDecision = {
     type: 'enrich',
-    reason: need.reason,
+    reason: need.reply || '补充查看页面结构',
     focus: need.focus.length ? need.focus : undefined,
   };
   return {
     decision,
-    reply: `当前扁平页面快照不够用（${need.reason}）。我先深扫卡片和悬停操作区，再继续规划。`,
+    reply:
+      need.reply ||
+      '当前页面信息还不完整，我先补充查看页面结构，再继续。',
   };
 }
 
@@ -99,19 +112,47 @@ export function maybeUpgradeGiveUpToEnrich(
   response: ChatResponse,
 ): ChatResponse {
   const type = response.decision.type;
-  if (
-    type === 'act' ||
-    type === 'ask' ||
-    type === 'execute' ||
-    type === 'enrich'
-  ) {
+  if (type === 'act' || type === 'enrich') {
     return response;
   }
+
+  const enrichCount = request.context?.loop?.enrichCount ?? 0;
+  const askOrGiveUpText = `${response.reply || ''} ${
+    type === 'ask' ? response.decision.question || '' : ''
+  }`;
+
+  // 已点过入口却说「没有输入框/弹窗」：优先补扫弹层，而不是直接 ask 结束
+  if (
+    (type === 'ask' || type === 'done') &&
+    enrichCount < 1 &&
+    looksLikeMissingOverlay(askOrGiveUpText)
+  ) {
+    const history = request.context?.loop?.history ?? [];
+    const clickedOk = history.some(
+      (h) => h.ok && (h.act.action === 'click' || h.act.action === 'hover'),
+    );
+    if (clickedOk) {
+      return buildEnrichResponse({
+        needed: true,
+        reason: 'missing_overlay_after_click',
+        reply: '点击后还没看到表单或对话框，我先补充查看弹层和卡片区域，再继续。',
+        focus: extractFocus(request.message),
+      });
+    }
+  }
+
+  if (type === 'ask') return response;
   if (type === 'done' && !looksLikeGiveUp(response.reply)) return response;
 
   const need = evaluateEnrichNeed(request, intent);
   if (!need.needed) return response;
   return buildEnrichResponse(need);
+}
+
+function looksLikeMissingOverlay(text: string): boolean {
+  return /未显示|没有.*输入|未见.*控件|没有.*窗口|没有.*弹|未出现|班级码|弹窗|对话框|表单/.test(
+    text || '',
+  );
 }
 
 export function extractFocus(goal: string): string[] {

@@ -24,7 +24,7 @@ export function applyExploreFallback(
   if (intent !== 'operate' && intent !== 'navigate') return response;
 
   const type = response.decision.type;
-  if (type === 'act' || type === 'execute' || type === 'enrich') {
+  if (type === 'act' || type === 'enrich') {
     return response;
   }
 

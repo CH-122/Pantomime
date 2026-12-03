@@ -30,6 +30,7 @@ const INTERACTIVE_SELECTOR = [
   '[role="combobox"]',
   '[role="menuitem"]',
   '[role="menuitemradio"]',
+  '[role="menuitemcheckbox"]',
   '[role="tab"]',
   '[role="option"]',
   '[role="switch"]',
@@ -37,30 +38,10 @@ const INTERACTIVE_SELECTOR = [
   '[role="spinbutton"]',
   // 日期/时间面板：格子必须进交互扫描，否则只能填只读框却选不了天
   '[role="gridcell"]',
+  '[role="cell"]',
   '[role="grid"] [role="gridcell"]',
   '[role="listbox"] [role="option"]',
-  // Element / Ant 日期面板常见格子（无 ARIA role）
-  '.el-year-table td',
-  '.el-month-table td',
-  '.el-date-table td.available',
-  '.el-picker-panel .cell',
-  '.el-year-table .cell',
-  '.el-month-table .cell',
-  '.ant-picker-cell',
-  '[class*="year-table"] td',
-  '[class*="month-table"] td',
-  '[class*="date-table"] td.available',
-  '[class*="date-table"] td.current',
   '[contenteditable="true"]',
-  // 常见 SPA 导航（Element / Ant / 自研）
-  '.el-menu-item',
-  '.el-tabs__item',
-  '.el-dropdown-menu__item',
-  '.ant-menu-item',
-  '.ant-tabs-tab',
-  '[class*="menu-item"]',
-  '[class*="nav-item"]',
-  '[class*="tab-item"]',
 ].join(',');
 
 const STRUCTURE_SELECTOR = [
@@ -504,9 +485,11 @@ function looksClickable(el: HTMLElement): boolean {
     role === 'tab' ||
     role === 'menuitem' ||
     role === 'menuitemradio' ||
+    role === 'menuitemcheckbox' ||
     role === 'option' ||
     role === 'spinbutton' ||
-    role === 'gridcell'
+    role === 'gridcell' ||
+    role === 'cell'
   ) {
     return true;
   }
@@ -519,15 +502,8 @@ function looksClickable(el: HTMLElement): boolean {
   // 日历网格里的日单元格（td / 短数字），即使没有 role=gridcell
   if (isLikelyPickerCell(el)) return true;
 
-  const cls = el.className?.toString?.() || '';
-  if (
-    /(?:^|[\s_-])(?:el-menu-item|el-tabs__item|el-dropdown-menu__item|ant-menu-item|ant-tabs-tab|menu-item|nav-item|tab-item|sidebar-item)(?:$|[\s_-])/i.test(
-      cls,
-    ) ||
-    /cursor-pointer|edit|action|operate|ops|link-btn/i.test(cls)
-  ) {
-    return true;
-  }
+  // 结构启发：导航/列表容器内的短文案可点项（不绑组件库 class）
+  if (isLikelyNavOrMenuItem(el)) return true;
 
   try {
     const style = window.getComputedStyle(el);
@@ -543,35 +519,95 @@ function looksClickable(el: HTMLElement): boolean {
   return false;
 }
 
+/** 在 tablist / menu / navigation 内的短文案叶子 → 可当操作项 */
+function isLikelyNavOrMenuItem(el: HTMLElement): boolean {
+  const landmark = el.closest(
+    '[role="tablist"], [role="menu"], [role="menubar"], [role="listbox"], nav, [role="navigation"]',
+  );
+  if (!(landmark instanceof HTMLElement)) return false;
+  const text = (ownLeafText(el) || visibleText(el)).replace(/\s+/g, ' ').trim();
+  if (text.length < 1 || text.length > 24) return false;
+  if (el.children.length > 3) return false;
+  try {
+    const style = window.getComputedStyle(el);
+    if (style.pointerEvents === 'none') return false;
+    if (style.cursor === 'pointer') return true;
+    const tabIndex = el.getAttribute('tabindex');
+    if (tabIndex !== null) return true;
+    // 导航里短文案叶子，哪怕 cursor 默认也常可点
+    return text.length <= 16;
+  } catch {
+    return true;
+  }
+}
+
+/** 脱离文档流的浮层（fixed，或 absolute 且挂在 body）——对齐执行器，不绑组件库 class */
+function isDetachedOverlay(el: HTMLElement): boolean {
+  try {
+    let cur: HTMLElement | null = el;
+    for (let i = 0; i < 10 && cur; i += 1) {
+      const style = window.getComputedStyle(cur);
+      if (style.position === 'fixed') return true;
+      if (
+        style.position === 'absolute' &&
+        (cur.parentElement === document.body ||
+          cur.parentElement === document.documentElement)
+      ) {
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
+
+/** 是否在「浮起的」选择面板内（grid/listbox/dialog），不靠组件库 class */
+function isInsidePickerPanel(el: HTMLElement): boolean {
+  const panel = el.closest(
+    '[role="dialog"], [aria-modal="true"], [role="listbox"], [role="menu"], [role="grid"], [role="tree"], [popover]',
+  );
+  if (panel instanceof HTMLElement) {
+    return (
+      isDetachedOverlay(panel) ||
+      Boolean(panel.closest('[role="dialog"], [aria-modal="true"]'))
+    );
+  }
+  // 无 ARIA 的传送门：祖先本身是脱离文档流、且像日期面板
+  let cur: HTMLElement | null = el.parentElement;
+  for (let i = 0; i < 12 && cur; i += 1) {
+    if (looksLikePickerOverlay(cur)) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 /** 通用启发：表格/网格中的年/月/日或带 aria-selected 的格子 → 可选日期单元 */
 function isLikelyPickerCell(el: HTMLElement): boolean {
   const role = (el.getAttribute('role') || '').toLowerCase();
-  if (role === 'gridcell' || role === 'option') return true;
-  if (el.getAttribute('aria-selected') != null) return true;
+  if (role === 'gridcell' || role === 'option' || role === 'cell') return true;
+  if (el.getAttribute('aria-selected') != null && isInsidePickerPanel(el)) {
+    return true;
+  }
+  if (!isInsidePickerPanel(el)) return false;
 
-  const inPickerTable = Boolean(
-    el.closest(
-      '[class*="year-table"], [class*="month-table"], [class*="date-table"], [class*="picker-panel"], [class*="picker__popper"], .ant-picker-dropdown, [role="grid"], [role="listbox"], [role="dialog"]',
-    ),
-  );
   const text = (ownLeafText(el) || visibleText(el)).replace(/\s+/g, ' ').trim();
-  if (inPickerTable && isPickerCellLabel(text)) {
+  if (!isPickerCellLabel(text)) return false;
+
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'td' || tag === 'th' || tag === 'a' || tag === 'button') {
     try {
       const style = window.getComputedStyle(el);
-      if (style.pointerEvents === 'none' && el.tagName.toLowerCase() === 'td') {
-        // Element 常把事件挂在内部 a.cell，td 可能 pointer-events 特殊；仍算格子
-        return Boolean(el.querySelector('a, .cell, button, div, span'));
+      if (style.pointerEvents === 'none' && tag === 'td') {
+        // 部分组件把事件挂在内部 a/button，td 可能 pointer-events 特殊；仍算格子
+        return Boolean(el.querySelector('a, button, [role="button"], div, span'));
       }
       if (style.pointerEvents === 'none') return false;
       return true;
     } catch {
       return true;
     }
-  }
-
-  const tag = el.tagName.toLowerCase();
-  if ((tag === 'td' || tag === 'th') && el.closest('table') && isPickerCellLabel(text)) {
-    return true;
   }
   return false;
 }
@@ -589,6 +625,125 @@ function isPickerCellLabel(text: string): boolean {
   return false;
 }
 
+function isAgentScanChrome(el: HTMLElement): boolean {
+  return Boolean(
+    el.closest(
+      '[data-agent-cursor], [data-agent-shadow-root], [data-agent-uid-root], .agent-widget',
+    ) || el.hasAttribute('data-agent-shadow-root'),
+  );
+}
+
+/** 无 ARIA 的传送门候选：body 直系及其下一层 */
+function collectStructuralOverlayCandidates(): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const roots = [document.body, document.documentElement];
+  for (const root of roots) {
+    if (!root) continue;
+    for (const child of Array.from(root.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      if (isAgentScanChrome(child)) continue;
+      out.push(child);
+      for (const nested of Array.from(child.children)) {
+        if (nested instanceof HTMLElement && !isAgentScanChrome(nested)) {
+          out.push(nested);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** 像日期/时间选择面板：脱离文档流 + 足够多的年/月/日格子 */
+function looksLikePickerOverlay(el: HTMLElement): boolean {
+  if (!isVisible(el)) return false;
+  if (!isDetachedOverlay(el)) return false;
+  try {
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 80 || rect.height < 80) return false;
+  } catch {
+    return false;
+  }
+  const candidates = el.querySelectorAll<HTMLElement>(
+    '[role="gridcell"], [role="option"], [role="cell"], td, th',
+  );
+  let labeled = 0;
+  for (const cell of Array.from(candidates)) {
+    const text = (ownLeafText(cell) || visibleText(cell))
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (isPickerCellLabel(text) || cell.getAttribute('aria-selected') != null) {
+      labeled += 1;
+      if (labeled >= 3) return true;
+    }
+  }
+  return false;
+}
+
+function resolveScanDocument(root: ParentNode): Document {
+  if (root instanceof Document) return root;
+  if (root instanceof Element) return root.ownerDocument;
+  return document;
+}
+
+/** 打开中的选择面板根：ARIA 浮层 + 无 ARIA 传送门结构（含挂到 body 的传送门） */
+function collectPickerPanelRoots(root: ParentNode): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const seen = new Set<HTMLElement>();
+  const doc = resolveScanDocument(root);
+  // 日期面板常 teleport 到 body，不能只在业务 root 子树里找
+  const searchRoot: ParentNode = doc.body ?? root;
+
+  function push(el: HTMLElement | null) {
+    if (!el || seen.has(el) || !isVisible(el)) return;
+    seen.add(el);
+    out.push(el);
+  }
+
+  const ariaNodes = searchRoot.querySelectorAll<HTMLElement>(
+    [
+      '[role="dialog"]',
+      '[role="alertdialog"]',
+      '[aria-modal="true"]',
+      '[popover]',
+      '[role="listbox"]',
+      '[role="menu"]',
+      '[role="tree"]',
+      '[role="grid"]',
+    ].join(','),
+  );
+
+  for (const el of Array.from(ariaNodes)) {
+    if (el.hasAttribute('popover')) {
+      try {
+        if (!el.matches(':popover-open')) continue;
+      } catch {
+        continue;
+      }
+    }
+    const role = (el.getAttribute('role') || '').toLowerCase();
+    if (
+      role === 'grid' ||
+      role === 'listbox' ||
+      role === 'menu' ||
+      role === 'tree'
+    ) {
+      if (
+        !isDetachedOverlay(el) &&
+        !el.closest('[role="dialog"], [aria-modal="true"]')
+      ) {
+        continue;
+      }
+    }
+    push(el);
+  }
+
+  for (const el of collectStructuralOverlayCandidates()) {
+    if (looksLikePickerOverlay(el)) push(el);
+  }
+
+  return out;
+}
+
 /** 从打开的日期/时间面板收集可选格子，保证年/月/日进 action 快照 */
 function collectPickerPanelCells(
   root: ParentNode,
@@ -596,17 +751,6 @@ function collectPickerPanelCells(
 ): HTMLElement[] {
   const out: HTMLElement[] = [];
   const seen = new Set<HTMLElement>();
-  const panels = root.querySelectorAll<HTMLElement>(
-    [
-      '.el-picker__popper',
-      '.el-picker-panel',
-      '.el-date-picker',
-      '.ant-picker-dropdown',
-      '[class*="picker__popper"]',
-      '[class*="picker-panel"]',
-      '[class*="picker-dropdown"]',
-    ].join(','),
-  );
 
   function push(el: HTMLElement | null) {
     if (!el || seen.has(el) || isExcluded(el, excludeSelectors)) return;
@@ -615,39 +759,25 @@ function collectPickerPanelCells(
     out.push(el);
   }
 
-  for (const panel of Array.from(panels)) {
-    if (!isVisible(panel)) continue;
+  for (const panel of collectPickerPanelRoots(root)) {
     const cells = panel.querySelectorAll<HTMLElement>(
-      [
-        'td.available',
-        'td.current',
-        'td.today',
-        '.el-year-table td',
-        '.el-month-table td',
-        '.el-date-table td.available',
-        'a.cell',
-        '.cell',
-        '.ant-picker-cell:not(.ant-picker-cell-disabled)',
-        '[role="gridcell"]',
-        '[role="option"]',
-        '[class*="year-table"] td',
-        '[class*="month-table"] td',
-        '[class*="date-table"] td',
-      ].join(','),
+      '[role="gridcell"], [role="option"], [role="cell"], td, th',
     );
     for (const cell of Array.from(cells)) {
+      if (cell.getAttribute('aria-disabled') === 'true') continue;
+      if (cell.hasAttribute('disabled')) continue;
       const text = (ownLeafText(cell) || visibleText(cell))
         .replace(/\s+/g, ' ')
         .trim();
       if (!isPickerCellLabel(text) && cell.getAttribute('aria-selected') == null) {
         continue;
       }
-      // 优先内部 a.cell，便于点击命中 Element 监听
-      const leaf =
-        cell.matches('a, button, .cell, [class*="cell-inner"]')
-          ? cell
-          : cell.querySelector<HTMLElement>('a.cell, a, button, [class*="cell-inner"], .cell') ||
-            cell;
+      // 优先内部可点叶子，便于命中把监听挂在 a/button 上的组件
+      const leaf = cell.matches('a, button, [role="button"], [role="gridcell"], [role="option"]')
+        ? cell
+        : cell.querySelector<HTMLElement>(
+            'a, button, [role="button"], [role="gridcell"], [role="option"]',
+          ) || cell;
       push(leaf);
       if (out.length >= 80) return out;
     }
@@ -700,16 +830,22 @@ function isEmphaticColor(color: string): boolean {
 function inferClickRole(el: HTMLElement): A11yRole {
   const role = (el.getAttribute('role') || '').toLowerCase();
   if (role === 'tab') return 'tab';
-  if (role === 'menuitem' || role === 'menuitemradio') return 'menuitem';
+  if (
+    role === 'menuitem' ||
+    role === 'menuitemradio' ||
+    role === 'menuitemcheckbox'
+  ) {
+    return 'menuitem';
+  }
   if (role === 'button') return 'button';
   if (role === 'link') return 'link';
   if (role === 'gridcell' || role === 'option' || role === 'spinbutton') {
     return 'button';
   }
   if (isLikelyPickerCell(el)) return 'button';
-  const cls = el.className?.toString?.() || '';
-  if (/tab/i.test(cls)) return 'tab';
-  if (/menu/i.test(cls)) return 'menuitem';
+  // 结构：落在 tablist / menu 内时推断角色，不绑 class
+  if (el.closest('[role="tablist"]')) return 'tab';
+  if (el.closest('[role="menu"], [role="menubar"]')) return 'menuitem';
   if (el.tagName === 'BUTTON') return 'button';
   if (el.tagName === 'A') return 'link';
   return 'link';
@@ -1176,7 +1312,50 @@ function hasValue(el: HTMLElement): boolean {
   return v !== undefined && v !== '';
 }
 
+function isSensitiveControl(el: HTMLElement): boolean {
+  if (el instanceof HTMLInputElement) {
+    const type = (el.type || '').toLowerCase();
+    if (type === 'password' || type === 'hidden') return true;
+    if (
+      type === 'tel' &&
+      /otp|code|验证码/i.test(`${el.name || ''}${el.id || ''}`)
+    ) {
+      return true;
+    }
+    const ac = (el.autocomplete || '').toLowerCase();
+    if (
+      ac.includes('password') ||
+      ac.includes('one-time-code') ||
+      ac === 'cc-number' ||
+      ac === 'cc-csc' ||
+      ac === 'cc-exp' ||
+      ac === 'cc-exp-month' ||
+      ac === 'cc-exp-year'
+    ) {
+      return true;
+    }
+  }
+  const blob = [
+    el.getAttribute('name') || '',
+    el.id || '',
+    el.getAttribute('aria-label') || '',
+    el.getAttribute('placeholder') || '',
+    el.getAttribute('autocomplete') || '',
+  ]
+    .join(' ')
+    .toLowerCase();
+  return /password|passwd|口令|验证码|otp|one[-_ ]?time|cvv|cvc|security.?code|card.?number|信用卡/.test(
+    blob,
+  );
+}
+
 function readValue(el: HTMLElement): string | undefined {
+  if (isSensitiveControl(el)) {
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      return el.value ? '***' : undefined;
+    }
+    return undefined;
+  }
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
     return el.value;
   }

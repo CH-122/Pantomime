@@ -5,11 +5,14 @@ import {
 
 export const CHECKPOINT_TTL_MS = 30 * 60 * 1000;
 const PENDING_TTL_MS = 2 * 60 * 1000;
+const YIELD_LOCK_TTL_MS = 30 * 60 * 1000;
 
 const HANDOFF_FLAG = 'pantomime:handoff';
 const NEEDS_RESUME_FLAG = 'pantomime:needs-resume';
 /** 跨标签共享：新标签可读到换页许可 */
 const PENDING_KEY = 'pantomime:handoff-pending';
+/** 源页已让出闭环：禁止在 sourceRoute 上自动 resume */
+const YIELD_LOCK_KEY = 'pantomime:handoff-yielded';
 const OWNER_KEY = 'pantomime:loop-owner';
 const HANDOFF_CHANNEL = 'pantomime-handoff';
 
@@ -24,6 +27,17 @@ interface HandoffPending {
   platformId: string;
   sessionId: string;
   at: number;
+  /** 发起跳转时的路由；源页 yield 后不得再靠 pending 续跑 */
+  sourceRoute?: string;
+  /** 若设置，仅该路由（规范化后）可消费 pending——用于目标页刷新/重开 */
+  allowRoute?: string;
+}
+
+interface SourceYieldLock {
+  platformId: string;
+  sessionId: string;
+  sourceRoute: string;
+  at: number;
 }
 
 function cpKey(platformId: string) {
@@ -36,6 +50,34 @@ function sidKey(platformId: string) {
 
 export function createWidgetInstanceId(): string {
   return `inst-${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 8)}`;
+}
+
+/** pathname + search，去掉末尾 /（根路径除外） */
+export function normalizeRoute(route: string): string {
+  try {
+    const u = new URL(route, 'http://local.invalid');
+    const path = u.pathname.replace(/\/+$/, '') || '/';
+    return `${path}${u.search}`;
+  } catch {
+    const bare = route.split('#')[0] || '';
+    const q = bare.indexOf('?');
+    const pathPart = (q >= 0 ? bare.slice(0, q) : bare).replace(/\/+$/, '') || '/';
+    const search = q >= 0 ? bare.slice(q) : '';
+    return `${pathPart}${search}`;
+  }
+}
+
+export function currentPageRoute(): string {
+  try {
+    return normalizeRoute(location.pathname + location.search);
+  } catch {
+    return '/';
+  }
+}
+
+export function routesMatch(a?: string, b?: string): boolean {
+  if (!a || !b) return false;
+  return normalizeRoute(a) === normalizeRoute(b);
 }
 
 function readPending(): HandoffPending | null {
@@ -54,14 +96,128 @@ function readPending(): HandoffPending | null {
   }
 }
 
-/** 整页跳转 / 新标签打开前打标（localStorage 跨标签 + sessionStorage 同标签） */
+function readYieldLock(): SourceYieldLock | null {
+  try {
+    const raw = localStorage.getItem(YIELD_LOCK_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SourceYieldLock;
+    if (
+      !parsed?.sessionId ||
+      !parsed?.platformId ||
+      !parsed?.sourceRoute ||
+      !parsed?.at
+    ) {
+      return null;
+    }
+    if (Date.now() - parsed.at > YIELD_LOCK_TTL_MS) {
+      localStorage.removeItem(YIELD_LOCK_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 源页已被新标签接管：在 sourceRoute 上禁止 auto-resume，
+ * 直到任务 idle / 用户开新会话。
+ */
+export function markSourceYielded(
+  platformId: string,
+  sessionId: string,
+  sourceRoute?: string,
+) {
+  const lock: SourceYieldLock = {
+    platformId,
+    sessionId,
+    sourceRoute: normalizeRoute(sourceRoute || currentPageRoute()),
+    at: Date.now(),
+  };
+  try {
+    localStorage.setItem(YIELD_LOCK_KEY, JSON.stringify(lock));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearSourceYielded(platformId: string, sessionId: string) {
+  try {
+    const lock = readYieldLock();
+    if (
+      lock &&
+      lock.platformId === platformId &&
+      lock.sessionId === sessionId
+    ) {
+      localStorage.removeItem(YIELD_LOCK_KEY);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 当前是否处于「已让出的源页」——不应再自动续跑 */
+export function isYieldedSourceTab(
+  platformId: string,
+  sessionId: string,
+  route = currentPageRoute(),
+): boolean {
+  const lock = readYieldLock();
+  if (!lock) return false;
+  if (lock.platformId !== platformId || lock.sessionId !== sessionId) {
+    return false;
+  }
+  return routesMatch(lock.sourceRoute, route);
+}
+
+/**
+ * 整页跳转 / 新标签打开前打标。
+ * - sessionStorage：同标签导航后新文档可读
+ * - localStorage pending：跨标签；带 sourceRoute，yield 后源页不可再消费
+ */
 export function markNavigationHandoff(platformId: string, sessionId: string) {
-  const pending: HandoffPending = { platformId, sessionId, at: Date.now() };
+  const sourceRoute = currentPageRoute();
+  const pending: HandoffPending = {
+    platformId,
+    sessionId,
+    at: Date.now(),
+    sourceRoute,
+  };
   try {
     sessionStorage.setItem(HANDOFF_FLAG, sessionId);
   } catch {
     /* ignore */
   }
+  try {
+    localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * 目标页卸载（刷新 / 关页）时：只发「同标签或同路由」续跑许可。
+ * 禁止再调用 markNavigationHandoff（会无限制把 pending 打回源页）。
+ */
+export function markOwnerUnloadResume(
+  platformId: string,
+  sessionId: string,
+  route = currentPageRoute(),
+) {
+  const normalized = normalizeRoute(route);
+  try {
+    sessionStorage.setItem(NEEDS_RESUME_FLAG, sessionId);
+  } catch {
+    /* ignore */
+  }
+  const prior = readYieldLock();
+  const pending: HandoffPending = {
+    platformId,
+    sessionId,
+    at: Date.now(),
+    sourceRoute: prior?.sourceRoute,
+    allowRoute: normalized,
+  };
   try {
     localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
   } catch {
@@ -78,7 +234,25 @@ export function markNeedsResume(sessionId: string) {
   }
 }
 
-/** 同页 click 未开新标签时清掉 pending，避免误 resume */
+/** 仅清同标签 session 旗标（保留跨标签 pending，给慢加载新页消费） */
+export function clearSessionHandoffFlags(sessionId: string) {
+  try {
+    if (sessionStorage.getItem(HANDOFF_FLAG) === sessionId) {
+      sessionStorage.removeItem(HANDOFF_FLAG);
+    }
+  } catch {
+    /* ignore */
+  }
+  try {
+    if (sessionStorage.getItem(NEEDS_RESUME_FLAG) === sessionId) {
+      sessionStorage.removeItem(NEEDS_RESUME_FLAG);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 同页 click 未开新标签 / 源页已让出时清掉换页许可 */
 export function clearNavigationHandoff(platformId: string, sessionId: string) {
   try {
     const pending = readPending();
@@ -92,19 +266,70 @@ export function clearNavigationHandoff(platformId: string, sessionId: string) {
   } catch {
     /* ignore */
   }
-  try {
-    if (sessionStorage.getItem(HANDOFF_FLAG) === sessionId) {
-      sessionStorage.removeItem(HANDOFF_FLAG);
-    }
-  } catch {
-    /* ignore */
-  }
+  clearSessionHandoffFlags(sessionId);
 }
 
+/**
+ * 同页 click（未检测到外国 claim）后：立刻清 session 旗标，
+ * 并延迟清 pending——给慢加载新标签留窗口；若中途已 yield 则跳过。
+ */
+export function scheduleClearHandoffIfStillOwner(options: {
+  platformId: string;
+  sessionId: string;
+  shouldClear: () => boolean;
+  delayMs?: number;
+}) {
+  clearSessionHandoffFlags(options.sessionId);
+  const delayMs = options.delayMs ?? 3200;
+  window.setTimeout(() => {
+    if (!options.shouldClear()) return;
+    clearNavigationHandoff(options.platformId, options.sessionId);
+  }, delayMs);
+}
+
+/**
+ * 消费一次 auto-resume 许可。
+ * 已让出的源页：即使仍有旧 session 旗标 / 全局 pending，也一律拒绝。
+ */
 export function consumeResumePermit(
   platformId: string,
   sessionId: string,
 ): boolean {
+  const route = currentPageRoute();
+
+  if (isYieldedSourceTab(platformId, sessionId, route)) {
+    try {
+      if (sessionStorage.getItem(HANDOFF_FLAG) === sessionId) {
+        sessionStorage.removeItem(HANDOFF_FLAG);
+      }
+      if (sessionStorage.getItem(NEEDS_RESUME_FLAG) === sessionId) {
+        sessionStorage.removeItem(NEEDS_RESUME_FLAG);
+      }
+    } catch {
+      /* ignore */
+    }
+    try {
+      const pending = readPending();
+      if (
+        pending &&
+        pending.platformId === platformId &&
+        pending.sessionId === sessionId &&
+        (!pending.allowRoute || routesMatch(pending.allowRoute, route))
+      ) {
+        // 源页不得消费；若 pending 仅限本路由则顺带清掉脏数据
+        if (
+          routesMatch(pending.sourceRoute, route) ||
+          !pending.allowRoute
+        ) {
+          localStorage.removeItem(PENDING_KEY);
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    return false;
+  }
+
   let ok = false;
   try {
     const handoff = sessionStorage.getItem(HANDOFF_FLAG);
@@ -124,20 +349,41 @@ export function consumeResumePermit(
       pending.platformId === platformId &&
       pending.sessionId === sessionId
     ) {
-      ok = true;
-      localStorage.removeItem(PENDING_KEY);
+      const blockedAsSource =
+        !!pending.sourceRoute && routesMatch(pending.sourceRoute, route);
+      const allowOk =
+        !pending.allowRoute || routesMatch(pending.allowRoute, route);
+      if (!blockedAsSource && allowOk) {
+        ok = true;
+        localStorage.removeItem(PENDING_KEY);
+      }
     }
   } catch {
     /* ignore */
   }
   try {
-    if (new URL(location.href).searchParams.get(HANDOFF_SESSION_QUERY) === sessionId) {
+    if (
+      new URL(location.href).searchParams.get(HANDOFF_SESSION_QUERY) ===
+      sessionId
+    ) {
       ok = true;
     }
   } catch {
     /* ignore */
   }
   return ok;
+}
+
+/**
+ * 防御：checkpoint 记了 expectedRoute 时，与当前路由差太远则不应盲续。
+ * 有明确换页许可（pending/URL）时由调用方跳过此检查。
+ */
+export function checkpointRouteAllowsResume(
+  cp: LoopCheckpoint | null | undefined,
+  route = currentPageRoute(),
+): boolean {
+  if (!cp?.expectedRoute) return true;
+  return routesMatch(cp.expectedRoute, route);
 }
 
 export function readLoopOwner(): LoopOwnerClaim | null {
@@ -489,7 +735,9 @@ export function markCheckpointIdle(
   platformId: string,
   sessionId: string,
   apiBaseUrl: string,
-  partial?: Partial<Omit<LoopCheckpoint, 'status' | 'v' | 'platformId' | 'sessionId'>>,
+  partial?: Partial<
+    Omit<LoopCheckpoint, 'status' | 'v' | 'platformId' | 'sessionId'>
+  >,
 ) {
   const prev = loadLocalCheckpoint(platformId);
   const cp: LoopCheckpoint = {
@@ -505,4 +753,6 @@ export function markCheckpointIdle(
     updatedAt: Date.now(),
   };
   void saveCheckpointDual(apiBaseUrl, cp);
+  clearSourceYielded(platformId, sessionId);
+  clearNavigationHandoff(platformId, sessionId);
 }

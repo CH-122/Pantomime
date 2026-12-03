@@ -9,23 +9,34 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactElement,
 } from 'react';
-import type {
-  AgentAct,
-  AgentEmbedOptions,
-  AgentLoopState,
-  ConversationTurn,
-  LoopCheckpoint,
-  PageRegion,
-  RuntimeDecision,
+import {
+  HANDOFF_SESSION_QUERY,
+  toWireSnapshot,
+  type ActHistoryEntry,
+  type ActResultStatus,
+  type AgentAct,
+  type AgentEmbedOptions,
+  type AgentLoopState,
+  type ConversationTurn,
+  type LoopCheckpoint,
+  type PageRegion,
+  type RuntimeDecision,
 } from '@pantomime/agent-protocol';
 import { scanA11yTree } from '../a11y/scanA11yTree';
 import {
   mergeRegionsIntoSnapshot,
   scanPageRegions,
 } from '../a11y/scanPageRegions';
-import { postChat } from '../chat/client';
+import { postChat, postGoalContinuation } from '../chat/client';
 import { AgentFocusFrame } from '../cursor/AgentFocusFrame';
 import { UiExecutor } from '../executor/uiExecutor';
+import {
+  actInvalidatesSnapshotReuse,
+  historyFailed,
+  historyIssued,
+  historyObserved,
+  statusFromEntry,
+} from './actHistory';
 import { buildConversationPayload } from './conversationPayload';
 import {
   enhanceMermaidDiagrams,
@@ -42,16 +53,22 @@ import {
   type RiskClass,
 } from './confirmPolicy';
 import {
+  checkpointRouteAllowsResume,
   claimLoopOwnership,
   clearLocalCheckpoint,
   clearNavigationHandoff,
+  clearSourceYielded,
   consumeResumePermit,
+  scheduleClearHandoffIfStillOwner,
   createWidgetInstanceId,
+  currentPageRoute,
   isForeignLoopOwner,
   loadResumeCheckpoint,
   markCheckpointIdle,
   markNavigationHandoff,
   markNeedsResume,
+  markOwnerUnloadResume,
+  markSourceYielded,
   persistSessionId,
   putServerCheckpoint,
   releaseLoopOwnership,
@@ -67,29 +84,6 @@ const WELCOME_TEXT =
 
 /** 卸载 / 新开闭环时递增，作废仍在跑的旧 runActLoop */
 let actLoopGeneration = 0;
-
-/**
- * ask 停住后：短答复 / 选项式补充 → 续跑原 goal；长句且像新任务 → 开新闭环。
- */
-function looksLikeAskClarification(message: string, previousGoal: string): boolean {
-  const text = message.trim();
-  if (!text || !previousGoal.trim()) return false;
-  // 明显新开任务的动词且较长时，不续跑
-  if (
-    text.length >= 24 &&
-    /^(帮我|请帮|麻烦|打开|前往|跳转|进入|去一下|另外|换个|重新)/.test(text) &&
-    !/补充|替换|生成|方向|继续|就这个|用这个|全部/.test(text)
-  ) {
-    return false;
-  }
-  // 短答复、选项、方向补充：默认视为对上一问的回答
-  if (text.length <= 48) return true;
-  if (/^(替换|新增|修改|删除|继续|取消|确定|好的|可以|全部替换)/.test(text)) {
-    return true;
-  }
-  if (/方向|生成|写成|改成|用|就/.test(text) && text.length <= 80) return true;
-  return false;
-}
 
 interface ChatMessage {
   id: string;
@@ -317,13 +311,10 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     confirmMessage?: string;
     risk: RiskClass;
     goal: string;
+    taskId: string;
     args: Record<string, unknown>;
-    history: Array<{ act: AgentAct; ok: boolean }>;
+    history: ActHistoryEntry[];
     turn: number;
-  } | null>(null);
-  const [pendingExecute, setPendingExecute] = useState<{
-    decision: Extract<RuntimeDecision, { type: 'execute' }>;
-    risk: RiskClass;
   } | null>(null);
   /** 未贴底时显示「回到底部」（豆包/DeepSeek 风格） */
   const [showJumpBottom, setShowJumpBottom] = useState(false);
@@ -356,9 +347,12 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
   /** 供 pagehide 同步落盘 */
   const handoffRef = useRef<{
     goal: string;
+    taskId: string;
     args: Record<string, unknown>;
     loop: AgentLoopState;
     active: boolean;
+    /** 上一轮 ask 追问；有追问 ≠ 下一句一定在答 */
+    pendingAsk?: string;
   } | null>(null);
   const resumeStartedRef = useRef(false);
   const serverWarnRef = useRef(false);
@@ -556,7 +550,6 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     panelEdges,
     messages.length,
     pendingAct,
-    pendingExecute,
     statusText,
   ]);
 
@@ -615,7 +608,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
       if (stickToBottomRef.current) scrollMessagesToBottom();
     });
     if (stickToBottomRef.current) scrollMessagesToBottom();
-  }, [open, messages, statusText, pendingAct, pendingExecute]);
+  }, [open, messages, statusText, pendingAct]);
 
   useEffect(() => {
     function onResize() {
@@ -644,6 +637,8 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
   }, [open, platformId, persistPosition]);
 
   // 换页/关页前落盘（只绑 pagehide，避免与 beforeunload 双打）
+  // 注意：禁止再 markNavigationHandoff——那会把无路由限制的 pending 打回源页，
+  // 导致关目标页后刷新跳转前页面又误续跑。
   useEffect(() => {
     let flushed = false;
     function flush() {
@@ -656,7 +651,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
         return;
       }
       flushed = true;
-      markNavigationHandoff(platformId, resolvedSessionId);
+      markOwnerUnloadResume(platformId, resolvedSessionId);
       const cp = buildCheckpoint('running', h.goal, h.args, h.loop);
       saveLocalCheckpoint(cp);
       void putServerCheckpoint(apiBaseUrl, cp);
@@ -714,6 +709,8 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
       loopAbortRef.current = true;
       actLoopGeneration += 1;
       handoffRef.current = null;
+      markSourceYielded(platformId, resolvedSessionId, currentPageRoute());
+      clearNavigationHandoff(platformId, resolvedSessionId);
       // 停手前先收起本页挂着的顶栏下拉
       try {
         executorRef.current?.dismissPageChrome({ hard: true });
@@ -771,12 +768,16 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     goal: string,
     args: Record<string, unknown>,
     loop: AgentLoopState,
+    taskId?: string,
   ): LoopCheckpoint {
+    const resolvedTaskId =
+      taskId?.trim() || handoffRef.current?.taskId?.trim() || undefined;
     return {
       v: 1,
       platformId,
       sessionId: resolvedSessionId,
       goal,
+      ...(resolvedTaskId ? { taskId: resolvedTaskId } : {}),
       messages: chatMessagesRef.current.map((m) => ({
         id: m.id,
         role: m.role,
@@ -805,6 +806,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     args: Record<string, unknown>,
     loop: AgentLoopState,
     sync: 'local' | 'server' = 'local',
+    options?: { pendingAsk?: string | null; taskId?: string },
   ) {
     if (
       yieldedRef.current ||
@@ -812,13 +814,25 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     ) {
       return;
     }
+    const pendingAsk =
+      options?.pendingAsk === null
+        ? undefined
+        : options?.pendingAsk !== undefined
+          ? options.pendingAsk.trim() || undefined
+          : handoffRef.current?.pendingAsk;
+    const taskId =
+      options?.taskId?.trim() ||
+      handoffRef.current?.taskId?.trim() ||
+      `task-${newId()}`;
     handoffRef.current = {
       goal,
+      taskId,
       args,
       loop,
       active: status === 'running',
+      ...(pendingAsk ? { pendingAsk } : {}),
     };
-    const cp = buildCheckpoint(status, goal, args, loop);
+    const cp = buildCheckpoint(status, goal, args, loop, taskId);
     saveLocalCheckpoint(cp);
     if (sync !== 'server') return;
     const ok = await putServerCheckpoint(apiBaseUrl, cp);
@@ -855,14 +869,13 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
 
   /** 终止当前操作闭环（不停面板） */
   function stopConversation() {
-    if (!busy && !pendingAct && !pendingExecute) return;
+    if (!busy && !pendingAct) return;
     loopAbortRef.current = true;
     actLoopGeneration += 1;
     yieldedRef.current = false;
     handoffRef.current = null;
     streamingBotIdRef.current = null;
     setPendingAct(null);
-    setPendingExecute(null);
     setStatusText('');
     try {
       executorRef.current?.dismissPageChrome({ hard: true });
@@ -889,7 +902,6 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     handoffRef.current = null;
     streamingBotIdRef.current = null;
     setPendingAct(null);
-    setPendingExecute(null);
     setStatusText('');
     setInput('');
     setCopiedMsgId(null);
@@ -909,6 +921,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     }
     executorRef.current = null;
     clearNavigationHandoff(platformId, resolvedSessionId);
+    clearSourceYielded(platformId, resolvedSessionId);
     clearLocalCheckpoint(platformId);
     releaseLoopOwnership(instanceIdRef.current);
     finishHandoffIdle();
@@ -963,6 +976,8 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     loopAbortRef.current = true;
     actLoopGeneration += 1;
     handoffRef.current = null;
+    markSourceYielded(platformId, resolvedSessionId, currentPageRoute());
+    clearNavigationHandoff(platformId, resolvedSessionId);
     try {
       executorRef.current?.dismissPageChrome({ hard: true });
     } catch {
@@ -989,43 +1004,20 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     executorRef.current = null;
   }
 
-  async function runExecute(
-    decision: Extract<RuntimeDecision, { type: 'execute' }>,
-  ) {
-    setBusy(true);
-    const executor = ensureExecutor();
-    try {
-      pushMessage('activity', `开始执行剧本：${decision.featureId}`, {
-        tool: 'execute',
-      });
-      await withOperatingFrame(() =>
-        executor.runSteps(decision.steps, decision.args),
-      );
-      pushMessage('activity', '剧本执行完成', { tool: 'execute' });
-    } catch (err) {
-      pushMessage(
-        'system',
-        `执行失败：${err instanceof Error ? err.message : String(err)}`,
-      );
-    } finally {
-      hideOperatingFrame();
-      resetExecutor();
-      setPendingExecute(null);
-      setBusy(false);
-    }
-  }
-
   /**
    * Observe → Act → Observe 闭环。
    * fromTurn / seedHistory 用于确认后继续。
    */
   async function runActLoop(options: {
     goal: string;
+    /** 同一任务目标 id；续跑 / 确认 / 跨页应传入 */
+    taskId?: string;
     args?: Record<string, unknown>;
     turn?: number;
-    history?: Array<{ act: AgentAct; ok: boolean }>;
+    history?: ActHistoryEntry[];
     lastAct?: AgentAct;
     lastOk?: boolean;
+    lastStatus?: ActResultStatus;
     lastError?: string;
     /** 若已有待确认动作，确认后先执行再继续 */
     pendingFirstAct?: AgentAct;
@@ -1038,6 +1030,8 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     const myGen = (actLoopGeneration += 1);
     yieldedRef.current = false;
     setBusy(true);
+    // 整段闭环期间锁定宿主页（ask/确认/结束时 finally 解锁）
+    showOperatingFrame();
     loopAbortRef.current = false;
     claimLoopOwnership({
       platformId,
@@ -1053,11 +1047,17 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     const executor = ensureExecutor();
     executor.beginCursor();
 
+    const taskId =
+      options.taskId?.trim() ||
+      handoffRef.current?.taskId?.trim() ||
+      `task-${newId()}`;
     let args: Record<string, unknown> = { ...(options.args ?? {}) };
     let turn = options.turn ?? 0;
     let history = [...(options.history ?? [])];
     let lastAct = options.lastAct;
     let lastOk = options.lastOk;
+    let lastStatus: ActResultStatus | undefined =
+      options.lastStatus ?? statusFromEntry(history[history.length - 1]);
     let lastError = options.lastError;
     let enrichCount = options.enrichCount ?? 0;
     let regions: PageRegion[] | undefined = options.regions;
@@ -1071,34 +1071,52 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
       options.goal,
       { welcomeText: WELCOME_TEXT },
     );
-    /** 同页 fingerprint 未变时可复用服务端缓存，少传 tree */
+    /** 同页 fingerprint 未变时可复用服务端缓存，少传 treeText；mutating 后清空 */
     let lastSnapshotFingerprint: string | undefined;
+    /** 服务端 snapshotCacheMiss 后强制下一轮全量重发 */
+    let forceFullSnapshot = false;
 
     function loopAlive() {
       return !loopAbortRef.current && myGen === actLoopGeneration;
     }
 
-    await persistHandoff('running', options.goal, args, {
-      turn,
-      lastAct,
-      lastOk,
-      lastError,
-      history,
-      enrichCount,
-    });
+    function noteActSideEffect(act: AgentAct) {
+      if (actInvalidatesSnapshotReuse(act)) {
+        lastSnapshotFingerprint = undefined;
+      }
+    }
+
+    await persistHandoff(
+      'running',
+      options.goal,
+      args,
+      {
+        turn,
+        lastAct,
+        lastOk,
+        lastStatus,
+        lastError,
+        history,
+        enrichCount,
+      },
+      'local',
+      { taskId },
+    );
 
     try {
       if (options.pendingFirstAct) {
         // 用户确认后的第一步：与正常 act 相同，click/navigate 必须走跨页衔接
         const act = options.pendingFirstAct;
         const isNavish = act.action === 'click' || act.action === 'navigate';
-        setStatusText(statusBusy(act));
+        setStatusText(statusBusy(act, narrateStep(act)));
         if (isNavish) {
-          history.push({ act, ok: true });
+          history.push(historyIssued(act));
           lastAct = act;
           lastOk = true;
+          lastStatus = 'issued';
           lastError = undefined;
           turn += 1;
+          noteActSideEffect(act);
           markNavigationHandoff(platformId, resolvedSessionId);
           // 可能开新页：必须双写，供新标签/跨域 resume
           await persistHandoff(
@@ -1109,6 +1127,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
               turn,
               lastAct,
               lastOk,
+              lastStatus,
               lastError,
               history,
               enrichCount,
@@ -1129,11 +1148,19 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
               yieldToForeignPage();
               return;
             }
-            // 同页点击：仅本地即可
+            history[history.length - 1] = historyObserved(act);
+            lastStatus = 'observed';
+            // 同页或新标签仍在加载：先清 session 旗标，pending 延迟清以免误伤慢开页
+            scheduleClearHandoffIfStillOwner({
+              platformId,
+              sessionId: resolvedSessionId,
+              shouldClear: () => !yieldedRef.current && loopAlive(),
+            });
             await persistHandoff('running', options.goal, args, {
               turn,
               lastAct,
               lastOk,
+              lastStatus,
               lastError,
               history,
               enrichCount,
@@ -1144,9 +1171,10 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
             if (!loopAlive()) return;
             clearNavigationHandoff(platformId, resolvedSessionId);
             const msg = err instanceof Error ? err.message : String(err);
-            history[history.length - 1] = { act, ok: false };
+            history[history.length - 1] = historyFailed(act);
             lastAct = act;
             lastOk = false;
+            lastStatus = 'failed';
             lastError = msg;
             pushMessage('activity', `这一步没做成：${msg}`, {
               tool: 'error',
@@ -1155,6 +1183,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
               turn,
               lastAct,
               lastOk,
+              lastStatus,
               lastError,
               history,
               enrichCount,
@@ -1165,19 +1194,23 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           try {
             await withOperatingFrame(() => executor.runAct(act, args));
             if (!loopAlive()) return;
-            history.push({ act, ok: true });
+            history.push(historyObserved(act));
             lastAct = act;
             lastOk = true;
+            lastStatus = 'observed';
             lastError = undefined;
             turn += 1;
+            noteActSideEffect(act);
             setStatusText('继续…');
             await wait(280);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            history.push({ act, ok: false });
+            history.push(historyFailed(act));
             lastAct = act;
             lastOk = false;
+            lastStatus = 'failed';
             lastError = msg;
+            noteActSideEffect(act);
             pushMessage('activity', `这一步没做成：${msg}`, {
               tool: 'error',
             });
@@ -1241,27 +1274,21 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           return botId;
         }
 
-        const snapshotReuse = Boolean(
-          lastSnapshotFingerprint &&
-            snapshot.fingerprint === lastSnapshotFingerprint,
-        );
-        const wireSnapshot = snapshotReuse
-          ? {
-              route: snapshot.route,
-              title: snapshot.title,
-              fingerprint: snapshot.fingerprint,
-              focusUid: snapshot.focusUid,
-              truncated: snapshot.truncated,
-              tree: [],
-            }
-          : snapshot;
+        const snapshotReuse =
+          !forceFullSnapshot &&
+          Boolean(
+            lastSnapshotFingerprint &&
+              snapshot.fingerprint === lastSnapshotFingerprint,
+          );
+        const wireSnapshot = toWireSnapshot(snapshot, { reuse: snapshotReuse });
 
-        const { decision, reply } = await postChat(
+        const chatResult = await postChat(
           apiBaseUrl,
           {
             platformId,
             sessionId: resolvedSessionId,
             message: options.goal,
+            taskId,
             context: {
               currentRoute: snapshot.route,
               locale,
@@ -1274,6 +1301,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
                 turn,
                 lastAct,
                 lastOk,
+                lastStatus,
                 lastError,
                 history,
                 enrichCount,
@@ -1295,22 +1323,33 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           },
         );
         streamingBotIdRef.current = null;
-        // 本轮完整扫描的 fingerprint，供下一步 snapshotReuse
+        if (chatResult.snapshotCacheMiss && snapshotReuse) {
+          forceFullSnapshot = true;
+          lastSnapshotFingerprint = undefined;
+          setStatusText('页面缓存已过期，正在重传完整快照…');
+          await wait(80);
+          continue;
+        }
+        forceFullSnapshot = false;
+        const { decision, reply } = chatResult;
+        // 本轮完整扫描的 fingerprint，供下一步 snapshotReuse（mutating act 后会清空）
         lastSnapshotFingerprint = snapshot.fingerprint;
         // 等待模型期间若已被新页接管，立刻停手
         if (!loopAlive()) return;
 
         if (decision.type === 'enrich') {
           enrichFocus = decision.focus;
-          ensureActivity('scan', reply?.trim() || '页面信息不全，补充扫描结构');
-          setStatusText('正在补充扫描页面结构…');
+          const scanText =
+            reply?.trim() || '页面信息还不完整，正在补充查看结构';
+          ensureActivity('scan', scanText);
+          setStatusText('正在做：补充查看页面结构');
           const fresh = scanPageRegions({ focus: decision.focus });
           regions = fresh;
           enrichCount += 1;
           setStatusText(
             fresh.length
-              ? `已补充 ${fresh.length} 个区域，重新规划…`
-              : '补充扫描完成，继续规划…',
+              ? `正在做：已补充 ${fresh.length} 处结构，继续规划`
+              : '正在做：补充查看完成，继续规划',
           );
           await wait(120);
           continue;
@@ -1343,6 +1382,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
               turn,
               lastAct,
               lastOk,
+              lastStatus,
               lastError,
               history,
               enrichCount,
@@ -1368,11 +1408,13 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
                 turn,
                 lastAct,
                 lastOk,
+                lastStatus,
                 lastError,
                 history,
                 enrichCount,
               },
               'server',
+              { pendingAsk: askText || reply?.trim() || '' },
             );
             return;
           }
@@ -1386,38 +1428,14 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           return;
         }
         if (decision.type === 'done') {
-          ensureBotMessage(reply?.trim() || decision.summary || '完成');
+          const doneText =
+            decision.completion === 'unknown'
+              ? reply?.trim() ||
+                decision.summary ||
+                '相关操作已发出，但结果尚未确认。'
+              : reply?.trim() || decision.summary || '完成';
+          ensureBotMessage(doneText);
           setStatusText('');
-          finishHandoffIdle();
-          return;
-        }
-        if (decision.type === 'execute') {
-          if (reply?.trim()) ensureBotMessage(reply.trim());
-          setStatusText('');
-          await executor.endCursor();
-          const execRisk: RiskClass = 'execute';
-          if (!confirmAllowRef.current.has(execRisk)) {
-            await persistHandoff(
-              'running',
-              options.goal,
-              args,
-              {
-                turn,
-                lastAct,
-                lastOk,
-                lastError,
-                history,
-                enrichCount,
-              },
-              'server',
-            );
-            setPendingExecute({ decision, risk: execRisk });
-            return;
-          }
-          await withOperatingFrame(() =>
-            executor.runSteps(decision.steps, decision.args),
-          );
-          pushMessage('activity', '剧本执行完成', { tool: 'execute' });
           finishHandoffIdle();
           return;
         }
@@ -1427,10 +1445,9 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           }
 
           // 操作步骤用活动行展示（类 tool use），不占对话气泡
-          ensureActivity(
-            decision.act.action,
-            reply?.trim() || narrateStep(decision.act),
-          );
+          const stepText =
+            reply?.trim() || narrateStep(decision.act);
+          ensureActivity(decision.act.action, stepText);
 
           const risk =
             classifyActRisk(decision.act) ??
@@ -1448,6 +1465,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
                 turn,
                 lastAct,
                 lastOk,
+                lastStatus,
                 lastError,
                 history,
                 enrichCount,
@@ -1463,6 +1481,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
               ),
               risk,
               goal: options.goal,
+              taskId,
               args,
               history,
               turn,
@@ -1472,15 +1491,17 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
 
           const act = decision.act;
           const isNavish = act.action === 'click' || act.action === 'navigate';
-          setStatusText(statusBusy(act));
+          setStatusText(statusBusy(act, stepText));
 
-          // click/navigate：先乐观记入 history 再执行，避免跳转中途 resume 重复点「我的简历」
+          // click/navigate：先乐观记 issued，避免跳转中途 resume 重复点入口
           if (isNavish) {
-            history.push({ act, ok: true });
+            history.push(historyIssued(act));
             lastAct = act;
             lastOk = true;
+            lastStatus = 'issued';
             lastError = undefined;
             turn += 1;
+            noteActSideEffect(act);
             markNavigationHandoff(platformId, resolvedSessionId);
             await persistHandoff(
               'running',
@@ -1490,6 +1511,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
                 turn,
                 lastAct,
                 lastOk,
+                lastStatus,
                 lastError,
                 history,
                 enrichCount,
@@ -1512,11 +1534,19 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
                 yieldToForeignPage();
                 return;
               }
-              // 同页：仅本地（pre-click 已 server 过）
+              history[history.length - 1] = historyObserved(act);
+              lastStatus = 'observed';
+              // 同页或新标签仍在加载：先清 session 旗标，pending 延迟清以免误伤慢开页
+              scheduleClearHandoffIfStillOwner({
+                platformId,
+                sessionId: resolvedSessionId,
+                shouldClear: () => !yieldedRef.current && loopAlive(),
+              });
               await persistHandoff('running', options.goal, args, {
                 turn,
                 lastAct,
                 lastOk,
+                lastStatus,
                 lastError,
                 history,
                 enrichCount,
@@ -1527,9 +1557,10 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
               if (!loopAlive()) return;
               clearNavigationHandoff(platformId, resolvedSessionId);
               const msg = err instanceof Error ? err.message : String(err);
-              history[history.length - 1] = { act, ok: false };
+              history[history.length - 1] = historyFailed(act);
               lastAct = act;
               lastOk = false;
+              lastStatus = 'failed';
               lastError = msg;
               pushMessage('activity', `这一步没做成：${msg}`, {
                 tool: 'error',
@@ -1538,6 +1569,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
                 turn,
                 lastAct,
                 lastOk,
+                lastStatus,
                 lastError,
                 history,
                 enrichCount,
@@ -1551,15 +1583,18 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           try {
             await withOperatingFrame(() => executor.runAct(act, args));
             if (!loopAlive()) return;
-            history.push({ act, ok: true });
+            history.push(historyObserved(act));
             lastAct = act;
             lastOk = true;
+            lastStatus = 'observed';
             lastError = undefined;
             turn += 1;
+            noteActSideEffect(act);
             await persistHandoff('running', options.goal, args, {
               turn,
               lastAct,
               lastOk,
+              lastStatus,
               lastError,
               history,
               enrichCount,
@@ -1569,15 +1604,18 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           } catch (err) {
             if (!loopAlive()) return;
             const msg = err instanceof Error ? err.message : String(err);
-            history.push({ act, ok: false });
+            history.push(historyFailed(act));
             lastAct = act;
             lastOk = false;
+            lastStatus = 'failed';
             lastError = msg;
+            noteActSideEffect(act);
             pushMessage('activity', `这一步没做成：${msg}`, { tool: 'error' });
             await persistHandoff('running', options.goal, args, {
               turn: turn + 1,
               lastAct,
               lastOk,
+              lastStatus,
               lastError,
               history,
               enrichCount,
@@ -1645,36 +1683,67 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     setShowJumpBottom(false);
     pushMessage('user', message);
     setPendingAct(null);
-    setPendingExecute(null);
 
-    // ask 停住后用户短答复：续跑原目标，勿把「替换」单独当成新 goal
+    // ask/追问停住后：意图模型判 continue | new_goal（有追问 ≠ 一定在答追问）
     const prev = handoffRef.current;
-    if (prev?.active && prev.goal && looksLikeAskClarification(message, prev.goal)) {
-      const clarification = message;
-      const prior =
-        typeof prev.args?.clarification === 'string' &&
-        prev.args.clarification.trim()
-          ? `${String(prev.args.clarification).trim()}；${clarification}`
-          : clarification;
-      const args: Record<string, unknown> = {
-        ...(prev.args ?? {}),
-        clarification: prior,
-      };
-      const goal = `${prev.goal}\n（用户补充：${prior}）`;
-      await runActLoop({
-        goal,
-        args,
-        turn: prev.loop?.turn ?? 0,
-        history: prev.loop?.history,
-        lastAct: prev.loop?.lastAct,
-        lastOk: prev.loop?.lastOk,
-        lastError: prev.loop?.lastError,
-        enrichCount: prev.loop?.enrichCount,
-      });
-      return;
+    if (prev?.active && prev.goal) {
+      setBusy(true);
+      setStatusText('正在理解你的意思…');
+      let mode: 'continue' | 'new_goal' = 'new_goal';
+      try {
+        const classified = await postGoalContinuation(apiBaseUrl, {
+          platformId,
+          sessionId: resolvedSessionId,
+          message,
+          previousGoal: prev.goal,
+          previousQuestion: prev.pendingAsk,
+          conversation: buildConversationPayload(
+            chatMessagesRef.current,
+            message,
+            { welcomeText: WELCOME_TEXT },
+          ),
+        });
+        mode = classified.mode === 'continue' ? 'continue' : 'new_goal';
+      } catch {
+        mode = 'new_goal';
+      } finally {
+        setStatusText('');
+        setBusy(false);
+      }
+
+      if (mode === 'continue') {
+        const clarification = message;
+        const prior =
+          typeof prev.args?.clarification === 'string' &&
+          prev.args.clarification.trim()
+            ? `${String(prev.args.clarification).trim()}；${clarification}`
+            : clarification;
+        const args: Record<string, unknown> = {
+          ...(prev.args ?? {}),
+          clarification: prior,
+        };
+        const goal = `${prev.goal}\n（用户补充：${prior}）`;
+        // 已答复本轮追问，清掉 pendingAsk
+        if (handoffRef.current) {
+          delete handoffRef.current.pendingAsk;
+        }
+        await runActLoop({
+          goal,
+          taskId: prev.taskId,
+          args,
+          turn: prev.loop?.turn ?? 0,
+          history: prev.loop?.history,
+          lastAct: prev.loop?.lastAct,
+          lastOk: prev.loop?.lastOk,
+          lastStatus: prev.loop?.lastStatus,
+          lastError: prev.loop?.lastError,
+          enrichCount: prev.loop?.enrichCount,
+        });
+        return;
+      }
     }
 
-    // 用户新开任务：清掉旧 running
+    // 新任务（含：追问后用户另说一件事）
     finishHandoffIdle();
     await runActLoop({ goal: message });
   }
@@ -1704,6 +1773,41 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
         (cp.status !== 'running' && !interruptedIdle)
       ) {
         return;
+      }
+      // 同标签刷新：expectedRoute 应对得上；跨页首屏 resume 时 checkpoint
+      // 仍可能记着源路由——仅当「明显是已让出源页」时拒绝（consume 已拦一层）。
+      // 目标页刷新后 expectedRoute 已是本页，错页续跑会被挡住。
+      const route = currentPageRoute();
+      const fromUrlHandoff = (() => {
+        try {
+          return (
+            new URL(location.href).searchParams.get(HANDOFF_SESSION_QUERY) ===
+            resolvedSessionId
+          );
+        } catch {
+          return false;
+        }
+      })();
+      if (
+        !fromUrlHandoff &&
+        cp.expectedRoute &&
+        !checkpointRouteAllowsResume(cp, route) &&
+        (cp.loop?.turn ?? 0) > 0
+      ) {
+        // 刚从源页跳来的第一拍：源页 expectedRoute ≠ 本页，仍应续跑。
+        // 仅拒绝「checkpoint 已在别的路由跑过、且与本页不一致」的错页刷新。
+        // 启发式：lastAct 为 navish 且 history 末步成功 → 视为刚交接，放行。
+        const last = cp.loop?.lastAct;
+        const justHandedOff =
+          (last?.action === 'click' || last?.action === 'navigate') &&
+          cp.loop?.lastOk !== false;
+        if (!justHandedOff) {
+          pushMessage(
+            'system',
+            '检测到未完成操作存档，但当前页面与存档页面不一致，已跳过自动继续。请到目标页刷新，或重新说明要做的事。',
+          );
+          return;
+        }
       }
       // 抢占闭环，通知开页标签停止
       claimLoopOwnership({
@@ -1760,11 +1864,13 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
       openPanel();
       await runActLoop({
         goal: cp.goal,
+        taskId: cp.taskId,
         args: cp.args,
         turn: cp.loop.turn ?? 0,
         history: cp.loop.history,
         lastAct: cp.loop.lastAct,
         lastOk: cp.loop.lastOk,
+        lastStatus: cp.loop.lastStatus,
         lastError: cp.loop.lastError,
         enrichCount: cp.loop.enrichCount,
         fromHandoff: true,
@@ -1870,30 +1976,47 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
       messages.map((msg) => {
         if (msg.role === 'activity') {
           const toolKey = msg.tool || 'action';
+          const toolLabel = activityToolLabel(toolKey);
           return createElement(
             'div',
             {
               key: msg.id,
               className: 'agent-widget__activity',
               'data-tool': toolKey,
-              title: msg.text || undefined,
+              title: msg.text || toolLabel,
             },
-            createElement('span', {
-              className: 'agent-widget__activity-dot',
-              'aria-hidden': true,
-            }),
             createElement(
               'span',
-              { className: 'agent-widget__activity-tool' },
-              activityToolLabel(toolKey),
+              {
+                className: 'agent-widget__activity-rail',
+                'aria-hidden': true,
+              },
+              createElement('span', {
+                className: 'agent-widget__activity-dot',
+              }),
             ),
-            msg.text
-              ? createElement(
-                  'span',
-                  { className: 'agent-widget__activity-detail' },
-                  msg.text,
-                )
-              : null,
+            createElement(
+              'div',
+              { className: 'agent-widget__activity-body' },
+              msg.text
+                ? createElement(
+                    'span',
+                    { className: 'agent-widget__activity-detail' },
+                    msg.text,
+                  )
+                : createElement(
+                    'span',
+                    { className: 'agent-widget__activity-detail' },
+                    toolLabel,
+                  ),
+              msg.text
+                ? createElement(
+                    'span',
+                    { className: 'agent-widget__activity-tool' },
+                    toolLabel,
+                  )
+                : null,
+            ),
           );
         }
 
@@ -1973,11 +2096,21 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
               role: 'status',
               'aria-live': 'polite',
             },
-            createElement('span', {
-              className: 'agent-widget__status-spin',
-              'aria-hidden': true,
-            }),
-            statusText,
+            createElement(
+              'span',
+              {
+                className: 'agent-widget__status-rail',
+                'aria-hidden': true,
+              },
+              createElement('span', {
+                className: 'agent-widget__status-spin',
+              }),
+            ),
+            createElement(
+              'span',
+              { className: 'agent-widget__status-text' },
+              statusText,
+            ),
           )
         : null,
       ),
@@ -2041,6 +2174,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
                   setPendingAct(null);
                   void runActLoop({
                     goal: pending.goal,
+                    taskId: pending.taskId,
                     args: pending.args,
                     turn: pending.turn,
                     history: pending.history,
@@ -2066,6 +2200,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
                   );
                   void runActLoop({
                     goal: pending.goal,
+                    taskId: pending.taskId,
                     args: pending.args,
                     turn: pending.turn,
                     history: pending.history,
@@ -2092,80 +2227,12 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           ),
         )
       : null,
-    pendingExecute
-      ? createElement(
-          'div',
-          { className: 'agent-widget__confirm' },
-          createElement(
-            'div',
-            { className: 'agent-widget__confirm-title' },
-            pendingExecute.decision.confirmMessage ??
-              `即将执行剧本「${pendingExecute.decision.featureId}」，是否继续？`,
-          ),
-          createElement(
-            'div',
-            { className: 'agent-widget__confirm-hint' },
-            `类型：${riskClassLabel(pendingExecute.risk)}。「本会话允许」后剧本执行不再询问（跨页仍有效）。`,
-          ),
-          createElement(
-            'div',
-            { className: 'agent-widget__confirm-actions' },
-            createElement(
-              'button',
-              {
-                type: 'button',
-                className: 'agent-widget__confirm-primary',
-                disabled: busy,
-                onClick: () => {
-                  const pending = pendingExecute;
-                  setPendingExecute(null);
-                  void runExecute(pending.decision);
-                },
-              },
-              '允许一次',
-            ),
-            createElement(
-              'button',
-              {
-                type: 'button',
-                className: 'agent-widget__confirm-session',
-                disabled: busy,
-                onClick: () => {
-                  const pending = pendingExecute;
-                  confirmAllowRef.current.grant(pending.risk);
-                  setPendingExecute(null);
-                  pushMessage(
-                    'system',
-                    `本会话已允许「${riskGrantLabel(pending.risk)}」。`,
-                  );
-                  void runExecute(pending.decision);
-                },
-              },
-              '本会话允许',
-            ),
-            createElement(
-              'button',
-              {
-                type: 'button',
-                className: 'agent-widget__confirm-cancel',
-                disabled: busy,
-                onClick: () => {
-                  setPendingExecute(null);
-                  finishHandoffIdle();
-                  pushMessage('system', '已取消执行');
-                },
-              },
-              '取消',
-            ),
-          ),
-        )
-      : null,
     createElement(
       'form',
       {
         className: 'agent-widget__form',
         onSubmit: (e: FormEvent) => {
-          if (busy || pendingAct || pendingExecute) {
+          if (busy || pendingAct) {
             e.preventDefault();
             stopConversation();
             return;
@@ -2175,12 +2242,12 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
       },
       createElement('input', {
         value: input,
-        disabled: busy || Boolean(pendingAct) || Boolean(pendingExecute),
+        disabled: busy || Boolean(pendingAct),
         placeholder: busy ? '正在执行，可点右侧终止…' : '描述你想做的操作…',
         onChange: (e: { target: { value: string } }) =>
           setInput(e.target.value),
       }),
-      busy || pendingAct || pendingExecute
+      busy || pendingAct
         ? createElement(
             'button',
             {
@@ -2256,17 +2323,34 @@ function activityToolLabel(tool: string): string {
     hostInvoke: '宿主动作',
     scan: '页面扫描',
     handoff: '跨页衔接',
-    execute: '执行剧本',
     error: '步骤失败',
   };
   return map[tool] || tool;
 }
 
-function statusBusy(act: AgentAct): string {
-  if (act.action === 'fill') return '正在填写…';
-  if (act.action === 'hover') return '正在查看页面…';
-  if (act.action === 'click') return '正在点击…';
-  if (act.action === 'waitFor') return '等待页面更新…';
-  if (act.action === 'navigate') return '正在跳转…';
-  return '处理中…';
+/** 执行中脚注文案：优先展示当前步骤意图 */
+function statusBusy(act: AgentAct, detail?: string): string {
+  const raw = (detail || act.description || '').trim();
+  if (raw) {
+    const cleaned = raw
+      .replace(/^(正在做[：:]|正在)/, '')
+      .replace(/[。.…]+$/u, '')
+      .trim();
+    if (cleaned) return `正在做：${cleaned}`;
+  }
+  if (act.action === 'fill' && act.text) {
+    return `正在做：填写「${act.text}」`;
+  }
+  if (act.action === 'navigate' && act.route) {
+    return `正在做：前往 ${act.route}`;
+  }
+  if (act.hostAction) {
+    return `正在做：${act.hostAction}`;
+  }
+  if (act.action === 'fill') return '正在做：填写内容';
+  if (act.action === 'hover') return '正在做：查看页面';
+  if (act.action === 'click') return '正在做：点击控件';
+  if (act.action === 'waitFor') return '正在做：等待页面更新';
+  if (act.action === 'navigate') return '正在做：页面跳转';
+  return '正在做：处理中';
 }
