@@ -1,4 +1,5 @@
 import type {
+  DocumentExtractImpact,
   KnowledgeDocumentMeta,
   KnowledgeDocumentRole,
   KnowledgeGraphDraft,
@@ -74,6 +75,16 @@ export function getKnowledgeDocument(platformId: string, documentId: string) {
   return request<KnowledgeDocumentDetail>(
     'GET',
     `${base(platformId)}/documents/${documentId}`,
+  );
+}
+
+export function getKnowledgeDocumentImpact(
+  platformId: string,
+  documentId: string,
+) {
+  return request<DocumentExtractImpact>(
+    'GET',
+    `${base(platformId)}/documents/${documentId}/impact`,
   );
 }
 

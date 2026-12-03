@@ -53,6 +53,56 @@ export interface KnowledgeDocumentMeta {
    * 由服务端根据抽取快照计算；客户端只读。
    */
   needsReextract?: boolean;
+  /** 最近一次成功抽取的贡献摘要；无 impact 时缺省 */
+  extractImpactSummary?: DocumentExtractImpactSummary;
+}
+
+/** 单次文档抽取相对合并前草稿的变更类型 */
+export type DocumentExtractChangeKind =
+  | 'created'
+  | 'reinforced'
+  | 'updated'
+  | 'conflict';
+
+export type DocumentExtractChangeTarget = 'node' | 'edge' | 'mention';
+
+/** 变更前后便于展示的要点（非完整节点快照） */
+export interface DocumentExtractChangeSnapshot {
+  title?: string;
+  summary?: string;
+  kind?: KnowledgeNodeKind;
+  priority?: KnowledgePriority;
+  reviewStatus?: KnowledgeReviewStatus;
+  rel?: KnowledgeFeatureEdgeRel;
+  from?: string;
+  to?: string;
+}
+
+export interface DocumentExtractChangeItem {
+  target: DocumentExtractChangeTarget;
+  change: DocumentExtractChangeKind;
+  id: string;
+  /** 列表主文案：节点 title / 边简述 / 提及 label */
+  title: string;
+  kind?: KnowledgeNodeKind;
+  rel?: KnowledgeFeatureEdgeRel;
+  before?: DocumentExtractChangeSnapshot;
+  after?: DocumentExtractChangeSnapshot;
+}
+
+export interface DocumentExtractImpactSummary {
+  created: number;
+  reinforced: number;
+  updated: number;
+  conflict: number;
+}
+
+/** 某文档最近一次成功抽取合并进草稿的贡献 */
+export interface DocumentExtractImpact {
+  documentId: string;
+  extractedAt: string;
+  summary: DocumentExtractImpactSummary;
+  changes: DocumentExtractChangeItem[];
 }
 
 export type KnowledgeNodeKind = 'module' | 'page' | 'feature';

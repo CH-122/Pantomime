@@ -47,6 +47,15 @@ export class KnowledgeController {
     return this.knowledge.getDocument(platformId, documentId);
   }
 
+  /** 最近一次成功抽取相对合并前草稿的贡献清单 */
+  @Get('documents/:documentId/impact')
+  getDocumentImpact(
+    @Param('platformId') platformId: string,
+    @Param('documentId') documentId: string,
+  ) {
+    return this.knowledge.getDocumentExtractImpact(platformId, documentId);
+  }
+
   /** 原始文件流（预览 PDF / 下载） */
   @Get('documents/:documentId/file')
   async getDocumentFile(

@@ -8,6 +8,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, LessThan, Repository } from 'typeorm';
 import type {
+  DocumentExtractImpact,
   KnowledgeChunk,
   KnowledgeDocumentMeta,
   KnowledgeDocumentRole,
@@ -25,6 +26,10 @@ import {
   enrichEvidenceByLlm,
   enrichEvidenceBySearch,
 } from './agent-review';
+import {
+  cloneExtractBundle,
+  diffDraftExtractImpact,
+} from './document-extract-impact';
 import { KnowledgeDocumentEntity } from './entities/knowledge-document.entity';
 import { KnowledgeChunkEntity } from './entities/knowledge-chunk.entity';
 import { KnowledgeJobEntity } from './entities/knowledge-job.entity';
@@ -251,9 +256,23 @@ export class KnowledgeService implements OnModuleInit {
     const row = await this.requireDocument(platformId, documentId);
     row.parseStatus = 'pending';
     row.error = null;
+    row.lastExtractImpact = null;
     await this.documents.save(row);
     this.enqueueParseAndExtract(row.id);
     return this.toDocMeta(row);
+  }
+
+  async getDocumentExtractImpact(
+    platformId: string,
+    documentId: string,
+  ): Promise<DocumentExtractImpact> {
+    const row = await this.requireDocument(platformId, documentId);
+    if (!row.lastExtractImpact) {
+      throw new NotFoundException(
+        '暂无抽取贡献记录（上传后需等待抽取完成，或对旧文档执行重处理）',
+      );
+    }
+    return row.lastExtractImpact;
   }
 
   async deleteDocument(platformId: string, documentId: string): Promise<void> {
@@ -917,6 +936,7 @@ export class KnowledgeService implements OnModuleInit {
 
     try {
       doc.parseStatus = 'parsing';
+      doc.lastExtractImpact = null;
       await this.documents.save(doc);
 
       const buffer = await this.storage.readBytes(doc.storagePath);
@@ -992,7 +1012,7 @@ export class KnowledgeService implements OnModuleInit {
           throw new Error(msg);
         }
 
-        await this.mergeDraft(
+        const impact = await this.mergeDraft(
           doc.platformId,
           doc.id,
           extracted.bundle,
@@ -1010,6 +1030,7 @@ export class KnowledgeService implements OnModuleInit {
         // 记录本次抽取实际使用的类型/提示词，供 needsReextract 比对
         doc.extractedDocumentRole = doc.documentRole ?? 'requirement';
         doc.extractedExtractHint = normalizeExtractHint(doc.extractHint);
+        doc.lastExtractImpact = impact;
         // 部分失败：仍可用，但 error 留下告警文案供控制台展示
         doc.error =
           extracted.failed > 0 ? extracted.failureSummary ?? null : null;
@@ -1047,9 +1068,21 @@ export class KnowledgeService implements OnModuleInit {
       pageMentions: KnowledgePageMention[];
     },
     newChunkIds: string[],
-  ): Promise<void> {
+  ): Promise<DocumentExtractImpact> {
     let row = await this.drafts.findOne({ where: { platformId } });
+    const extractedAt = new Date().toISOString();
+    let impact: DocumentExtractImpact;
+
     if (!row) {
+      impact = diffDraftExtractImpact(
+        null,
+        {
+          graph: extracted.graph,
+          pageMentions: extracted.pageMentions,
+        },
+        documentId,
+        extractedAt,
+      );
       row = this.drafts.create({
         platformId,
         graph: extracted.graph,
@@ -1058,12 +1091,22 @@ export class KnowledgeService implements OnModuleInit {
         chunkIds: newChunkIds,
       });
     } else {
+      const before = cloneExtractBundle({
+        graph: row.graph,
+        pageMentions: row.pageMentions,
+      });
       const merged = mergeIntoDraft(
         {
           graph: row.graph,
           pageMentions: row.pageMentions,
         },
         extracted,
+      );
+      impact = diffDraftExtractImpact(
+        before,
+        merged,
+        documentId,
+        extractedAt,
       );
       row.graph = merged.graph;
       row.pageMentions = merged.pageMentions;
@@ -1076,6 +1119,7 @@ export class KnowledgeService implements OnModuleInit {
     row.graph = reviewed.graph;
     row.pageMentions = reviewed.pageMentions;
     await this.drafts.save(row);
+    return impact;
   }
 
   private async runAutoReviewOnDraftRow(
@@ -1205,6 +1249,7 @@ export class KnowledgeService implements OnModuleInit {
   private toDocMeta(row: KnowledgeDocumentEntity): KnowledgeDocumentMeta {
     const hint = row.extractHint?.trim();
     const needsReextract = computeNeedsReextract(row);
+    const impactSummary = row.lastExtractImpact?.summary;
     return {
       id: row.id,
       platformId: row.platformId,
@@ -1219,6 +1264,7 @@ export class KnowledgeService implements OnModuleInit {
       documentRole: row.documentRole ?? 'requirement',
       ...(hint ? { extractHint: hint } : {}),
       ...(needsReextract ? { needsReextract: true } : {}),
+      ...(impactSummary ? { extractImpactSummary: impactSummary } : {}),
     };
   }
 

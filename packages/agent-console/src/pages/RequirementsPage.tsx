@@ -73,6 +73,10 @@ import {
 } from '../knowledgeApi';
 import { documentPreviewPath } from '../navigation';
 import { HighlightedText } from '../components/HighlightedText';
+import {
+  DocumentImpactDrawer,
+  formatImpactSummaryTags,
+} from './DocumentImpactDrawer';
 
 interface VerifyTarget {
   kind: 'node' | 'edge' | 'mention';
@@ -214,14 +218,41 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
   );
   const [hintEditValue, setHintEditValue] = useState('');
   const [reviewSection, setReviewSection] = useState<ReviewSection>('skeleton');
+  const [impactDoc, setImpactDoc] = useState<KnowledgeDocumentMeta | null>(
+    null,
+  );
 
   const activeStep = parseDocsStep(searchParams.get('step'));
+  const filterDocumentId = searchParams.get('documentId');
+  const filterDocumentName = useMemo(() => {
+    if (!filterDocumentId) return null;
+    return docs.find((d) => d.id === filterDocumentId)?.filename ?? null;
+  }, [docs, filterDocumentId]);
+
+  function matchesDocumentFilter(sourceDocumentIds: string[] | undefined) {
+    if (!filterDocumentId) return true;
+    return (sourceDocumentIds ?? []).includes(filterDocumentId);
+  }
 
   function setActiveStep(step: DocsStep) {
     const next = new URLSearchParams(searchParams);
     if (step === 'docs') next.delete('step');
     else next.set('step', step);
     setSearchParams(next, { replace: true });
+  }
+
+  function clearDocumentFilter() {
+    const next = new URLSearchParams(searchParams);
+    next.delete('documentId');
+    setSearchParams(next, { replace: true });
+  }
+
+  function gotoReviewForDocument(documentId: string) {
+    const next = new URLSearchParams(searchParams);
+    next.set('step', 'review');
+    next.set('documentId', documentId);
+    setSearchParams(next, { replace: true });
+    setImpactDoc(null);
   }
 
   async function onPlan() {
@@ -283,16 +314,24 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
     };
     if (!draft) return counts;
     for (const n of draft.graph.nodes) {
-      if (n.reviewStatus === 'pending') counts[n.priority] += 1;
+      if (n.reviewStatus !== 'pending') continue;
+      if (!matchesDocumentFilter(n.sourceDocumentIds)) continue;
+      counts[n.priority] += 1;
     }
     for (const e of draft.graph.edges) {
-      if (e.reviewStatus === 'pending') counts[e.priority] += 1;
+      if (e.reviewStatus !== 'pending') continue;
+      if (!matchesDocumentFilter(e.sourceDocumentIds)) continue;
+      counts[e.priority] += 1;
     }
     for (const m of draft.pageMentions) {
-      if (m.reviewStatus === 'pending') counts[m.priority] += 1;
+      if (m.reviewStatus !== 'pending') continue;
+      if (!matchesDocumentFilter(m.sourceDocumentIds)) continue;
+      counts[m.priority] += 1;
     }
     return counts;
-  }, [draft]);
+    // matchesDocumentFilter closes over filterDocumentId
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, filterDocumentId]);
 
   const nodeByRef = useMemo(() => {
     const map = new Map<string, KnowledgeGraphFeatureNode>();
@@ -363,6 +402,7 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
     };
     if (!draft) return counts;
     for (const n of draft.graph.nodes) {
+      if (!matchesDocumentFilter(n.sourceDocumentIds)) continue;
       if (n.reviewStatus === 'pending') {
         const kind = resolveNodeKind(n);
         const anomaly = isPendingAnomaly(n.priority, n.evidence);
@@ -379,6 +419,7 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
       }
     }
     for (const e of draft.graph.edges) {
+      if (!matchesDocumentFilter(e.sourceDocumentIds)) continue;
       if (
         e.reviewStatus === 'pending' &&
         isPendingAnomaly(e.priority, e.evidence)
@@ -387,6 +428,7 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
       }
     }
     for (const m of draft.pageMentions) {
+      if (!matchesDocumentFilter(m.sourceDocumentIds)) continue;
       if (
         m.reviewStatus === 'pending' &&
         isPendingAnomaly(m.priority, m.evidence)
@@ -395,7 +437,8 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
       }
     }
     return counts;
-  }, [draft]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, filterDocumentId]);
 
   /** 功能待审分区的 P0–P3：只统计非异常的 pending feature */
   const featurePriorityCounts = useMemo(() => {
@@ -408,18 +451,21 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
     if (!draft) return counts;
     for (const n of draft.graph.nodes) {
       if (n.reviewStatus !== 'pending') continue;
+      if (!matchesDocumentFilter(n.sourceDocumentIds)) continue;
       if (resolveNodeKind(n) !== 'feature') continue;
       if (isPendingAnomaly(n.priority, n.evidence)) continue;
       counts[n.priority] += 1;
     }
     return counts;
-  }, [draft]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, filterDocumentId]);
 
   const skeletonNodes = useMemo(() => {
     if (!draft) return [];
     return draft.graph.nodes
       .filter((n) => {
         if (n.reviewStatus !== 'pending') return false;
+        if (!matchesDocumentFilter(n.sourceDocumentIds)) return false;
         const kind = resolveNodeKind(n);
         return kind === 'module' || kind === 'page';
       })
@@ -427,7 +473,8 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
         (a, b) =>
           PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority),
       );
-  }, [draft]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, filterDocumentId]);
 
   const anomalyNodes = useMemo(() => {
     if (!draft) return [];
@@ -435,13 +482,15 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
       .filter(
         (n) =>
           n.reviewStatus === 'pending' &&
+          matchesDocumentFilter(n.sourceDocumentIds) &&
           isPendingAnomaly(n.priority, n.evidence),
       )
       .sort(
         (a, b) =>
           PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority),
       );
-  }, [draft]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, filterDocumentId]);
 
   const anomalyEdges = useMemo(() => {
     if (!draft) return [];
@@ -449,13 +498,15 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
       .filter(
         (e) =>
           e.reviewStatus === 'pending' &&
+          matchesDocumentFilter(e.sourceDocumentIds) &&
           isPendingAnomaly(e.priority, e.evidence),
       )
       .sort(
         (a, b) =>
           PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority),
       );
-  }, [draft]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, filterDocumentId]);
 
   const anomalyMentions = useMemo(() => {
     if (!draft) return [];
@@ -463,24 +514,28 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
       .filter(
         (m) =>
           m.reviewStatus === 'pending' &&
+          matchesDocumentFilter(m.sourceDocumentIds) &&
           isPendingAnomaly(m.priority, m.evidence),
       )
       .sort(
         (a, b) =>
           PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority),
       );
-  }, [draft]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, filterDocumentId]);
 
   const reviewFeatureNodes = useMemo(() => {
     if (!draft) return [];
     return draft.graph.nodes.filter(
       (n) =>
         n.reviewStatus === 'pending' &&
+        matchesDocumentFilter(n.sourceDocumentIds) &&
         resolveNodeKind(n) === 'feature' &&
         n.priority === priorityTab &&
         !isPendingAnomaly(n.priority, n.evidence),
     );
-  }, [draft, priorityTab]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, priorityTab, filterDocumentId]);
 
   /** 功能区只展示「正常」待审边；缺摘录/P0 的边只在异常区 */
   const reviewEdges = useMemo(() => {
@@ -488,33 +543,40 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
     return draft.graph.edges.filter(
       (e) =>
         e.reviewStatus === 'pending' &&
+        matchesDocumentFilter(e.sourceDocumentIds) &&
         e.priority === priorityTab &&
         !isPendingAnomaly(e.priority, e.evidence),
     );
-  }, [draft, priorityTab]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, priorityTab, filterDocumentId]);
 
   const reviewMentions = useMemo(() => {
     if (!showMentions || !draft) return [];
     return draft.pageMentions.filter(
       (m) =>
         m.reviewStatus === 'pending' &&
+        matchesDocumentFilter(m.sourceDocumentIds) &&
         m.priority === priorityTab &&
         !isPendingAnomaly(m.priority, m.evidence),
     );
-  }, [draft, priorityTab, showMentions]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, priorityTab, showMentions, filterDocumentId]);
 
   const autoSpotNodes = useMemo(() => {
     if (!draft) return [];
     return draft.graph.nodes
       .filter(
         (n) =>
-          n.reviewStatus === 'accepted' && n.autoReview?.autoAccepted === true,
+          n.reviewStatus === 'accepted' &&
+          matchesDocumentFilter(n.sourceDocumentIds) &&
+          n.autoReview?.autoAccepted === true,
       )
       .sort(
         (a, b) =>
           PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority),
       );
-  }, [draft]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, filterDocumentId]);
 
   const hasReviewItems = (() => {
     switch (reviewSection) {
@@ -847,27 +909,35 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
       dataIndex: 'parseStatus',
       key: 'parseStatus',
       width: 200,
-      render: (status: string, row: KnowledgeDocumentMeta) => (
-        <Space direction="vertical" size={0}>
-          <Space size={4} wrap>
-            <Tag color={statusColor(status, Boolean(row.error))}>
-              {status === 'draft_ready' && row.error
-                ? '部分就绪'
-                : (PARSE_STATUS_LABEL[status] ?? status)}
-            </Tag>
-            {row.needsReextract ? (
-              <Tooltip title="类型或抽取提示已变更，需手动重处理才会按新参数抽取">
-                <Tag color="warning">待抽取</Tag>
-              </Tooltip>
+      render: (status: string, row: KnowledgeDocumentMeta) => {
+        const impactLabel = formatImpactSummaryTags(row.extractImpactSummary);
+        return (
+          <Space direction="vertical" size={0}>
+            <Space size={4} wrap>
+              <Tag color={statusColor(status, Boolean(row.error))}>
+                {status === 'draft_ready' && row.error
+                  ? '部分就绪'
+                  : (PARSE_STATUS_LABEL[status] ?? status)}
+              </Tag>
+              {row.needsReextract ? (
+                <Tooltip title="类型或抽取提示已变更，需手动重处理才会按新参数抽取">
+                  <Tag color="warning">待抽取</Tag>
+                </Tooltip>
+              ) : null}
+              {impactLabel ? (
+                <Tooltip title="最近一次抽取贡献：+新建 ~补强 △更新 !冲突">
+                  <Tag color="processing">{impactLabel}</Tag>
+                </Tooltip>
+              ) : null}
+            </Space>
+            {row.error ? (
+              <Typography.Text type="danger" className="text-12px!">
+                {row.error}
+              </Typography.Text>
             ) : null}
           </Space>
-          {row.error ? (
-            <Typography.Text type="danger" className="text-12px!">
-              {row.error}
-            </Typography.Text>
-          ) : null}
-        </Space>
-      ),
+        );
+      },
     },
     {
       title: '大小',
@@ -879,7 +949,7 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
     {
       title: '操作',
       key: 'actions',
-      width: 260,
+      width: 320,
       render: (_: unknown, row: KnowledgeDocumentMeta) => (
         <Space wrap>
           <Button
@@ -888,6 +958,14 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
             onClick={() => navigate(documentPreviewPath(system.id, row.id))}
           >
             预览
+          </Button>
+          <Button
+            size="small"
+            icon={<FileSearchOutlined />}
+            disabled={row.parseStatus !== 'draft_ready'}
+            onClick={() => setImpactDoc(row)}
+          >
+            贡献
           </Button>
           <Button
             size="small"
@@ -1110,6 +1188,19 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
 
       {activeStep === 'review' ? (
         <div>
+          {filterDocumentId ? (
+            <Alert
+              className="mb-10px"
+              type="info"
+              showIcon
+              message={`仅显示文档相关待审：${filterDocumentName ?? filterDocumentId}`}
+              action={
+                <Button size="small" onClick={clearDocumentFilter}>
+                  清除筛选
+                </Button>
+              }
+            />
+          ) : null}
           <Segmented<ReviewSection>
             className="mb-10px"
             value={reviewSection}
@@ -1505,6 +1596,25 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
           onChange={(e) => setHintEditValue(e.target.value)}
         />
       </Modal>
+
+      <DocumentImpactDrawer
+        open={Boolean(impactDoc)}
+        platformId={system.id}
+        document={impactDoc}
+        onClose={() => setImpactDoc(null)}
+        onGotoReview={gotoReviewForDocument}
+        onVerifyNode={(nodeId, title) => {
+          const node = draft?.graph.nodes.find((n) => n.id === nodeId);
+          setVerifyTarget({
+            kind: 'node',
+            title: node?.title ?? title,
+            summary: node?.summary,
+            evidence: node?.evidence,
+            sourceDocumentIds: node?.sourceDocumentIds ?? [],
+            focusNodeIds: [nodeId],
+          });
+        }}
+      />
     </div>
   );
 }

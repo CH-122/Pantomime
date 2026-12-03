@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS knowledge_documents (
   "parseStatus"   varchar(32) NOT NULL DEFAULT 'pending',
   "parsedText"    text NULL,
   error           text NULL,
+  -- 最近一次成功抽取相对合并前草稿的贡献（DocumentExtractImpact JSON）
+  "lastExtractImpact" jsonb NULL,
   "uploadedAt"    timestamptz NOT NULL DEFAULT now(),
   "updatedAt"     timestamptz NOT NULL DEFAULT now()
 );

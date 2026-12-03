@@ -6,6 +6,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import type {
+  DocumentExtractImpact,
   KnowledgeDocumentMeta,
   KnowledgeDocumentRole,
 } from '@pantomime/agent-protocol';
@@ -56,6 +57,10 @@ export class KnowledgeDocumentEntity {
 
   @Column({ type: 'text', nullable: true })
   error!: string | null;
+
+  /** 最近一次成功抽取贡献；null 表示尚无或已清空 */
+  @Column({ type: 'jsonb', nullable: true })
+  lastExtractImpact!: DocumentExtractImpact | null;
 
   @Column({ type: 'timestamptz', default: () => 'now()' })
   uploadedAt!: Date;
