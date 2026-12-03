@@ -10,6 +10,10 @@ CREATE TABLE IF NOT EXISTS knowledge_documents (
   "sizeBytes"     int NOT NULL,
   "storagePath"   text NOT NULL,
   "sourceKind"    varchar(32) NOT NULL DEFAULT 'product_doc',
+  -- requirement | tech；存量库需手动 ALTER 或临时 TYPEORM_SYNC
+  "documentRole"  varchar(16) NULL DEFAULT 'requirement',
+  -- 可选抽取提示词；空表示无
+  "extractHint"   text NULL,
   "parseStatus"   varchar(32) NOT NULL DEFAULT 'pending',
   "parsedText"    text NULL,
   error           text NULL,
@@ -21,6 +25,10 @@ CREATE INDEX IF NOT EXISTS idx_knowledge_documents_platform
   ON knowledge_documents ("platformId");
 
 COMMENT ON TABLE knowledge_documents IS '知识库上传文档元数据与解析文本';
+
+-- 存量库（按需执行）：
+-- ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS "documentRole" varchar(16) NULL DEFAULT 'requirement';
+-- ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS "extractHint" text NULL;
 
 CREATE TABLE IF NOT EXISTS knowledge_chunks (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),

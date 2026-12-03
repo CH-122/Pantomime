@@ -3,9 +3,9 @@ export type SystemSection =
   | 'overview'
   | 'requirements'
   | 'code'
-  | 'relations'
   | 'graph'
-  | 'manifest';
+  | 'manifest'
+  | 'advanced';
 
 export interface SystemSectionNav {
   id: SystemSection;
@@ -39,18 +39,13 @@ export const SYSTEM_NAV_GROUPS: SystemNavGroup[] = [
     items: [
       {
         id: 'requirements',
-        label: '需求文档',
-        description: '上传文档、审阅功能关系并发布',
-      },
-      {
-        id: 'relations',
-        label: '关系',
-        description: '功能之间的结构化边',
+        label: '文档',
+        description: '上传文档、审阅功能并发布知识包',
       },
       {
         id: 'graph',
         label: '图谱',
-        description: '可视化功能拓扑',
+        description: '可视化功能拓扑与焦点相关边',
       },
     ],
   },
@@ -62,6 +57,17 @@ export const SYSTEM_NAV_GROUPS: SystemNavGroup[] = [
         id: 'manifest',
         label: '能力剧本',
         description: '可选加速剧本（非通用主路径）',
+      },
+    ],
+  },
+  {
+    id: 'ops',
+    label: '运维',
+    items: [
+      {
+        id: 'advanced',
+        label: '高级',
+        description: '合并节点、清理失效来源、整理近重复',
       },
     ],
   },
@@ -96,6 +102,10 @@ export function systemsPath(): string {
 
 export function systemPath(systemId: string, section: SystemSection = 'overview') {
   return `/systems/${encodeURIComponent(systemId)}/${section}`;
+}
+
+export function documentPreviewPath(systemId: string, documentId: string) {
+  return `/systems/${encodeURIComponent(systemId)}/requirements/documents/${encodeURIComponent(documentId)}`;
 }
 
 export function sectionLabel(section: SystemSection): string {

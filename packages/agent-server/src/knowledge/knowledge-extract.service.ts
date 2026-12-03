@@ -1,20 +1,64 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
 import type {
   KnowledgeChunk,
-  KnowledgeFeatureEdgeRel,
-  KnowledgeFeatureGraph,
+  KnowledgeDocumentRole,
   KnowledgeGraphEdge,
-  KnowledgeGraphFeatureNode,
+  KnowledgeGraphNode,
+  KnowledgeNodeKind,
   KnowledgePageMention,
+  KnowledgeRouteHint,
 } from '@pantomime/agent-protocol';
 import { OpenAiClient } from '../llm/openai.client';
-import { featureIdFromTitle } from './feature-id';
-import { clampConfidence, derivePriority } from './priority';
+import { filterIllegalEdges } from './ia-graph';
+import { consolidateNearDuplicates } from './near-duplicate';
+import {
+  type ExtractBundle,
+  normalizeChunkExtract,
+} from './normalize-chunk-extract';
+import { derivePriority } from './priority';
 
-export interface ExtractBundle {
-  graph: KnowledgeFeatureGraph;
-  pageMentions: KnowledgePageMention[];
+export type { ExtractBundle } from './normalize-chunk-extract';
+
+export interface ExtractFromChunksResult {
+  bundle: ExtractBundle;
+  totalChunks: number;
+  succeeded: number;
+  failed: number;
+  /** 截断后的失败摘要，写入文档 error */
+  failureSummary?: string;
+}
+
+/** 抽取时锚定的平台台账 */
+export interface ExtractPlatformContext {
+  id: string;
+  name: string;
+  description?: string;
+  baseUrl?: string;
+}
+
+/** 已有草稿功能目录（软约束，优先复用名称） */
+export interface ExtractCatalogEntry {
+  featureId: string;
+  title: string;
+  kind?: KnowledgeNodeKind;
+}
+
+const CATALOG_LIMIT = 80;
+
+/** 单 chunk 失败后额外重试次数（总尝试 = 1 + 该值），默认 2 */
+function chunkExtraRetries(): number {
+  const n = Number(process.env.KNOWLEDGE_CHUNK_RETRIES ?? 2);
+  return Number.isFinite(n) && n >= 0 && n <= 5 ? Math.floor(n) : 2;
+}
+
+function isRetryableExtractError(message: string): boolean {
+  return /超时|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|fetch failed|502|503|504|429|rate limit|upstream|temporar|不可用|network/i.test(
+    message,
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 @Injectable()
@@ -31,44 +75,97 @@ export class KnowledgeExtractService {
     platformId: string;
     documentId: string;
     chunks: KnowledgeChunk[];
-  }): Promise<ExtractBundle> {
+    platform: ExtractPlatformContext;
+    catalog: ExtractCatalogEntry[];
+    /** 缺省 requirement；上传侧尚未落库时由调用方传入 */
+    documentRole?: KnowledgeDocumentRole;
+    extractHint?: string;
+  }): Promise<ExtractFromChunksResult> {
     if (!this.openai.isConfigured()) {
       throw new Error('未配置 OPENAI_API_KEY，无法抽取功能图');
     }
 
+    const catalog = input.catalog.slice(0, CATALOG_LIMIT);
     const partials: ExtractBundle[] = [];
+    const failures: string[] = [];
+    const extraRetries = chunkExtraRetries();
+
     for (const chunk of input.chunks) {
-      try {
-        const part = await this.extractChunk(input.documentId, chunk);
-        partials.push(part);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.logger.warn(`chunk ${chunk.id} 抽取失败：${msg}`);
+      const maxAttempts = 1 + extraRetries;
+      let lastMsg = '';
+      let ok = false;
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        try {
+          const part = await this.extractChunk(
+            input.documentId,
+            chunk,
+            input.platform,
+            catalog,
+            input.documentRole ?? 'requirement',
+            input.extractHint,
+          );
+          partials.push(part);
+          ok = true;
+          break;
+        } catch (err) {
+          lastMsg = err instanceof Error ? err.message : String(err);
+          const retryable = isRetryableExtractError(lastMsg);
+          if (retryable && attempt < maxAttempts) {
+            const delayMs = Math.min(1000 * 2 ** (attempt - 1), 8000);
+            this.logger.warn(
+              `chunk ${chunk.id} 抽取失败（${attempt}/${maxAttempts}），${delayMs}ms 后重试：${lastMsg}`,
+            );
+            await sleep(delayMs);
+            continue;
+          }
+          this.logger.warn(
+            `chunk ${chunk.id} 抽取失败（已尝试 ${attempt} 次）：${lastMsg}`,
+          );
+          break;
+        }
+      }
+      if (!ok) {
+        failures.push(shortError(lastMsg || '未知错误'));
       }
     }
-    return mergeBundles(partials);
+
+    const succeeded = partials.length;
+    const failed = failures.length;
+    const totalChunks = input.chunks.length;
+    let failureSummary: string | undefined;
+    if (failed > 0) {
+      const uniq = [...new Set(failures)].slice(0, 2).join('；');
+      failureSummary =
+        failed === totalChunks
+          ? `全部 ${totalChunks} 个分块抽取失败：${uniq}`
+          : `${failed}/${totalChunks} 个分块抽取失败：${uniq}`;
+    }
+
+    return {
+      bundle: mergeBundles(partials),
+      totalChunks,
+      succeeded,
+      failed,
+      failureSummary,
+    };
   }
 
   private async extractChunk(
     documentId: string,
     chunk: KnowledgeChunk,
+    platform: ExtractPlatformContext,
+    catalog: ExtractCatalogEntry[],
+    documentRole: KnowledgeDocumentRole,
+    extractHint?: string,
   ): Promise<ExtractBundle> {
-    const system = `你是产品知识抽取器。从需求/产品文档片段中抽取业务功能与关系。
-只输出 JSON 对象，字段：
-{
-  "features": [{ "title": string, "summary": string, "confidence": number, "quote": string }],
-  "edges": [{ "fromTitle": string, "toTitle": string, "rel": "contains"|"depends_on"|"prerequisite"|"related", "confidence": number, "quote": string }],
-  "pageMentions": [{ "label": string, "hintedPath": string|null, "confidence": number, "quote": string }]
-}
-规则：
-- features 是业务功能/模块，不是 UI 控件细节
-- pageMentions 只记文档里的页面/菜单/入口名称，不要编造真实路由
-- confidence 为 0~1
-- quote 为原文短摘录（可空）`;
-
-    const user = `文档块 heading: ${chunk.headingPath.join(' / ') || '(无)'}
----
-${chunk.text.slice(0, 6000)}`;
+    const system = buildExtractSystemPrompt();
+    const user = buildExtractUserPrompt(
+      platform,
+      catalog,
+      chunk,
+      documentRole,
+      extractHint,
+    );
 
     const result = await this.openai.chat(
       [
@@ -83,138 +180,110 @@ ${chunk.text.slice(0, 6000)}`;
   }
 }
 
-function normalizeChunkExtract(
-  raw: Record<string, unknown>,
-  documentId: string,
-  chunkId: string,
-): ExtractBundle {
-  const featuresRaw = Array.isArray(raw.features) ? raw.features : [];
-  const edgesRaw = Array.isArray(raw.edges) ? raw.edges : [];
-  const mentionsRaw = Array.isArray(raw.pageMentions) ? raw.pageMentions : [];
+function buildExtractSystemPrompt(): string {
+  return `你是「指定宿主平台」的 IA 知识抽取器（Platform → Module → Page → Feature）。文档可能只是该平台的一部分，你要往该平台的图谱里补砖，而不是抽成通用产品百科。
 
-  const titleToNode = new Map<string, KnowledgeGraphFeatureNode>();
-  const nodes: KnowledgeGraphFeatureNode[] = [];
+只输出 JSON 对象，字段：
+{
+  "nodes": [{ "kind": "module"|"page"|"feature", "title": string, "summary": string, "confidence": number, "quote": string, "hintedPath": string|null }],
+  "edges": [{ "fromTitle": string, "toTitle": string, "rel": "contains"|"depends_on"|"prerequisite"|"related", "confidence": number, "quote": string }]
+}
 
-  for (const item of featuresRaw) {
-    if (!item || typeof item !== 'object') continue;
-    const row = item as Record<string, unknown>;
-    const title = String(row.title || '').trim();
-    if (!title) continue;
-    const featureId = featureIdFromTitle(title);
-    const confidence = clampConfidence(row.confidence);
-    const node: KnowledgeGraphFeatureNode = {
-      id: `feat:${featureId}`,
-      kind: 'feature',
-      featureId,
-      title,
-      summary: String(row.summary || '').trim() || undefined,
-      confidence,
-      priority: derivePriority({ confidence }),
-      reviewStatus: 'pending',
-      evidence: quoteEvidence(chunkId, row.quote),
-      sourceDocumentIds: [documentId],
-    };
-    titleToNode.set(title.toLowerCase(), node);
-    nodes.push(node);
-  }
+节点层级（硬约束）：
+- module：一级业务域/产品模块（菜单根、业务大类）
+- page：用户可进入的页面/子入口（菜单项、列表页、详情壳）
+- feature：页面内用户可感知的业务能力点（宜挂在某一 page 下）
+- Module 与 Page 允许同名并存（如模块「门户首页」与页面「门户首页」）；多形态首页 Page 可用「门户首页·产品站」等区分
 
-  const edges: KnowledgeGraphEdge[] = [];
-  for (const item of edgesRaw) {
-    if (!item || typeof item !== 'object') continue;
-    const row = item as Record<string, unknown>;
-    const fromTitle = String(row.fromTitle || '').trim();
-    const toTitle = String(row.toTitle || '').trim();
-    const rel = normalizeRel(row.rel);
-    if (!fromTitle || !toTitle || !rel) continue;
-    let from = titleToNode.get(fromTitle.toLowerCase());
-    let to = titleToNode.get(toTitle.toLowerCase());
-    if (!from) {
-      from = stubFeature(fromTitle, documentId, chunkId);
-      titleToNode.set(fromTitle.toLowerCase(), from);
-      nodes.push(from);
+边（硬约束）：
+- contains 仅允许 module→page、page→feature；禁止 module 直接 contains feature（文档若扁平写成模块→能力，须拆成 module→page→feature）
+- module 与 module 之间可用 depends_on / prerequisite / related；文档提到的相关业务域即使本篇未展开，也应建 module 节点并连 related
+- 默认不要输出 feature↔feature 的边（除非文档明确跨页能力依赖且两端已在 nodes 中）
+
+不要单独建节点的内容（可写入所属 page/feature 的 summary）：
+- 校验/分支规则、表单校验文案、纯 UI 控件、壳层/布局骨架/导航容器、中间件/运维/监控、通用技术栈词条
+
+hintedPath：
+- 仅 kind=page 的节点可填；且仅当原文出现路径/URL 片段时填写，不要编造路由。
+
+文档角色（用户消息会给出 requirement|tech）：
+- requirement：驱动 module/page 的补充与修正
+- tech：优先为已有 page 补 hintedPath、在已有 page 下补 feature；少造新 module（但文档明确列出的模块关系/导流目标仍应建 module + related）
+
+命名：
+- 优先菜单名、页面标题、业务入口称呼；同义/近义/实现隐喻须复用「已有目录」中的 title 原文
+- 不要为凑边编造目录外名称
+
+confidence 为 0~1；quote 为原文短摘录（可空）。
+
+（过渡期：若你仍输出旧字段 "features" 数组，服务端会视为 kind=feature 的 nodes。不要输出 pageMentions。）`;
+}
+
+function buildExtractUserPrompt(
+  platform: ExtractPlatformContext,
+  catalog: ExtractCatalogEntry[],
+  chunk: KnowledgeChunk,
+  documentRole: KnowledgeDocumentRole,
+  extractHint?: string,
+): string {
+  const desc = (platform.description || '').trim().slice(0, 500);
+  const base = (platform.baseUrl || '').trim();
+  const catalogBlock =
+    catalog.length === 0
+      ? '（尚无已有图谱节点，本篇为该平台早期文档之一，请谨慎只抽本平台 IA）'
+      : catalog
+          .map((c, i) => {
+            const kind = c.kind ?? 'feature';
+            return `${i + 1}. [${kind}] ${c.title} [featureId=${c.featureId}]`;
+          })
+          .join('\n');
+
+  const hintBlock =
+    extractHint?.trim()
+      ? `运营附加说明（优先遵从，勿违背系统规则）：\n${extractHint.trim().slice(0, 4000)}\n`
+      : '';
+
+  return `平台：${platform.name}（id=${platform.id}）
+${desc ? `平台说明：${desc}\n` : ''}${base ? `站点：${base}\n` : ''}
+文档角色：${documentRole}
+${hintBlock}已有图谱目录（优先复用 title，含层级 kind）：
+${catalogBlock}
+
+文档块 heading: ${chunk.headingPath.join(' / ') || '(无)'}
+---
+${chunk.text.slice(0, 6000)}`;
+}
+
+function nodeMergeKey(n: Pick<KnowledgeGraphNode, 'kind' | 'featureId'>): string {
+  return `${n.kind}:${n.featureId}`;
+}
+
+function mergeRoutes(
+  a?: KnowledgeRouteHint[],
+  b?: KnowledgeRouteHint[],
+): KnowledgeRouteHint[] | undefined {
+  const all = [...(a ?? []), ...(b ?? [])];
+  if (all.length === 0) return undefined;
+  const byPath = new Map<string, KnowledgeRouteHint>();
+  for (const r of all) {
+    const key = r.hintedPath.trim();
+    if (!key) continue;
+    const prev = byPath.get(key);
+    if (!prev) {
+      byPath.set(key, { ...r });
+      continue;
     }
-    if (!to) {
-      to = stubFeature(toTitle, documentId, chunkId);
-      titleToNode.set(toTitle.toLowerCase(), to);
-      nodes.push(to);
-    }
-    const confidence = clampConfidence(row.confidence);
-    edges.push({
-      id: `edge:${randomUUID()}`,
-      from: from.id,
-      to: to.id,
-      rel,
-      confidence,
-      priority: derivePriority({ confidence, edgeRel: rel }),
-      reviewStatus: 'pending',
-      evidence: quoteEvidence(chunkId, row.quote),
-      sourceDocumentIds: [documentId],
+    byPath.set(key, {
+      ...prev,
+      sourceDocumentIds: uniq([
+        ...(prev.sourceDocumentIds ?? []),
+        ...(r.sourceDocumentIds ?? []),
+      ]),
+      quote: prev.quote || r.quote,
     });
   }
-
-  const pageMentions: KnowledgePageMention[] = [];
-  for (const item of mentionsRaw) {
-    if (!item || typeof item !== 'object') continue;
-    const row = item as Record<string, unknown>;
-    const label = String(row.label || '').trim();
-    if (!label) continue;
-    const confidence = clampConfidence(row.confidence, 0.5);
-    pageMentions.push({
-      id: `mention:${randomUUID()}`,
-      label,
-      hintedPath: row.hintedPath ? String(row.hintedPath) : undefined,
-      verified: false,
-      confidence,
-      priority: derivePriority({ confidence }),
-      reviewStatus: 'pending',
-      sourceDocumentIds: [documentId],
-      evidence: quoteEvidence(chunkId, row.quote),
-    });
-  }
-
-  return { graph: { nodes, edges }, pageMentions };
-}
-
-function stubFeature(
-  title: string,
-  documentId: string,
-  chunkId: string,
-): KnowledgeGraphFeatureNode {
-  const featureId = featureIdFromTitle(title);
-  const confidence = 0.55;
-  return {
-    id: `feat:${featureId}`,
-    kind: 'feature',
-    featureId,
-    title,
-    confidence,
-    priority: derivePriority({ confidence }),
-    reviewStatus: 'pending',
-    evidence: [{ chunkId, quote: title }],
-    sourceDocumentIds: [documentId],
-  };
-}
-
-function quoteEvidence(
-  chunkId: string,
-  quote: unknown,
-): { chunkId: string; quote: string }[] | undefined {
-  const q = String(quote || '').trim();
-  if (!q) return undefined;
-  return [{ chunkId, quote: q.slice(0, 240) }];
-}
-
-function normalizeRel(value: unknown): KnowledgeFeatureEdgeRel | null {
-  const v = String(value || '').trim();
-  if (
-    v === 'contains' ||
-    v === 'depends_on' ||
-    v === 'prerequisite' ||
-    v === 'related'
-  ) {
-    return v;
-  }
-  return null;
+  const merged = [...byPath.values()];
+  return merged.length > 0 ? merged : undefined;
 }
 
 function parseJsonObject(content: string): Record<string, unknown> {
@@ -229,42 +298,18 @@ function parseJsonObject(content: string): Record<string, unknown> {
 }
 
 function mergeBundles(partials: ExtractBundle[]): ExtractBundle {
-  const nodeMap = new Map<string, KnowledgeGraphFeatureNode>();
+  const nodeMap = new Map<string, KnowledgeGraphNode>();
   const edges: KnowledgeGraphEdge[] = [];
   const mentions: KnowledgePageMention[] = [];
 
   for (const part of partials) {
     for (const node of part.graph.nodes) {
-      const existing = nodeMap.get(node.featureId);
-      if (!existing) {
-        nodeMap.set(node.featureId, { ...node });
-        continue;
-      }
-      const conflict =
-        existing.title !== node.title ||
-        Boolean(
-          existing.summary &&
-            node.summary &&
-            existing.summary !== node.summary,
-        );
-      existing.confidence = Math.max(existing.confidence, node.confidence);
-      existing.priority = derivePriority({
-        confidence: existing.confidence,
-        conflict,
-      });
-      existing.reviewStatus = 'pending';
-      existing.sourceDocumentIds = uniq([
-        ...existing.sourceDocumentIds,
-        ...node.sourceDocumentIds,
-      ]);
-      existing.evidence = [
-        ...(existing.evidence ?? []),
-        ...(node.evidence ?? []),
-      ].slice(0, 8);
-      if (!existing.summary && node.summary) existing.summary = node.summary;
+      mergeNodeIntoMap(nodeMap, node);
     }
     edges.push(...part.graph.edges);
-    mentions.push(...part.pageMentions);
+    if (part.pageMentions.length > 0) {
+      mentions.push(...part.pageMentions);
+    }
   }
 
   const nodes = [...nodeMap.values()];
@@ -280,10 +325,51 @@ function mergeBundles(partials: ExtractBundle[]): ExtractBundle {
     return e;
   });
 
-  return {
-    graph: { nodes, edges: dedupeEdges(fixedEdges) },
+  const legalEdges = filterIllegalEdges(nodes, dedupeEdges(fixedEdges));
+  return consolidateNearDuplicates({
+    graph: { nodes, edges: legalEdges },
     pageMentions: dedupeMentions(mentions),
-  };
+  });
+}
+
+function mergeNodeIntoMap(
+  nodeMap: Map<string, KnowledgeGraphNode>,
+  node: KnowledgeGraphNode,
+): void {
+  const key = nodeMergeKey(node);
+  const existing = nodeMap.get(key);
+  if (!existing) {
+    nodeMap.set(key, { ...node });
+    return;
+  }
+
+  const kindConflict = existing.kind !== node.kind;
+  const textConflict =
+    existing.title !== node.title ||
+    Boolean(
+      existing.summary &&
+        node.summary &&
+        existing.summary !== node.summary,
+    );
+  const conflict = textConflict || kindConflict;
+
+  existing.confidence = Math.max(existing.confidence, node.confidence);
+  existing.priority = derivePriority({
+    confidence: existing.confidence,
+    conflict,
+  });
+  existing.reviewStatus = 'pending';
+  existing.sourceDocumentIds = uniq([
+    ...existing.sourceDocumentIds,
+    ...node.sourceDocumentIds,
+  ]);
+  existing.evidence = [
+    ...(existing.evidence ?? []),
+    ...(node.evidence ?? []),
+  ].slice(0, 8);
+  if (!existing.summary && node.summary) existing.summary = node.summary;
+  existing.routes = mergeRoutes(existing.routes, node.routes);
+  if (!kindConflict && node.title) existing.title = node.title;
 }
 
 function dedupeEdges(edges: KnowledgeGraphEdge[]): KnowledgeGraphEdge[] {
@@ -312,38 +398,80 @@ function uniq(values: string[]): string[] {
   return [...new Set(values)];
 }
 
-/** 将新抽取结果合并进已有草稿（已 accepted 且未变更的保持） */
+/** 将新抽取结果合并进已有草稿（已 accepted 优先锁定；近重复归并） */
 export function mergeIntoDraft(
   existing: ExtractBundle,
   incoming: ExtractBundle,
 ): ExtractBundle {
   const nodeMap = new Map(
-    existing.graph.nodes.map((n) => [n.featureId, { ...n }]),
+    existing.graph.nodes.map((n) => [nodeMergeKey(n), { ...n }]),
   );
 
   for (const node of incoming.graph.nodes) {
-    const prev = nodeMap.get(node.featureId);
+    const key = nodeMergeKey(node);
+    const prev = nodeMap.get(key);
     if (!prev) {
-      nodeMap.set(node.featureId, { ...node, reviewStatus: 'pending' });
+      nodeMap.set(key, { ...node, reviewStatus: 'pending' });
       continue;
     }
-    const unchanged =
+
+    const kindConflict = prev.kind !== node.kind;
+    const sameText =
       prev.title === node.title &&
       (prev.summary || '') === (node.summary || '');
-    if (unchanged && prev.reviewStatus === 'accepted') {
+
+    // 已接受：换说法只追加证据，不打回 pending、不覆盖主文案（kind 冲突仍标 P0）
+    if (prev.reviewStatus === 'accepted' && !kindConflict) {
       prev.sourceDocumentIds = uniq([
         ...prev.sourceDocumentIds,
         ...node.sourceDocumentIds,
       ]);
+      prev.evidence = [
+        ...(prev.evidence ?? []),
+        ...(node.evidence ?? []),
+      ].slice(0, 8);
+      prev.confidence = Math.max(prev.confidence, node.confidence);
+      prev.routes = mergeRoutes(prev.routes, node.routes);
+      if (!sameText && node.summary && node.summary !== prev.summary) {
+        prev.evidence = [
+          ...(prev.evidence ?? []),
+          ...(node.evidence ?? []),
+        ].slice(0, 8);
+      }
       continue;
     }
-    nodeMap.set(node.featureId, {
+
+    const conflict =
+      kindConflict ||
+      !sameText ||
+      Boolean(
+        prev.summary &&
+          node.summary &&
+          prev.summary !== node.summary,
+      );
+
+    nodeMap.set(key, {
+      ...prev,
       ...node,
+      id: kindConflict ? prev.id : node.id,
+      kind: kindConflict ? prev.kind : node.kind || prev.kind,
       reviewStatus: 'pending',
+      confidence: Math.max(prev.confidence, node.confidence),
+      priority: derivePriority({
+        confidence: Math.max(prev.confidence, node.confidence),
+        conflict,
+      }),
       sourceDocumentIds: uniq([
         ...prev.sourceDocumentIds,
         ...node.sourceDocumentIds,
       ]),
+      evidence: [...(prev.evidence ?? []), ...(node.evidence ?? [])].slice(
+        0,
+        8,
+      ),
+      summary: node.summary || prev.summary,
+      title: node.title || prev.title,
+      routes: mergeRoutes(prev.routes, node.routes),
     });
   }
 
@@ -368,11 +496,21 @@ export function mergeIntoDraft(
     mentionMap.set(key, { ...m, reviewStatus: 'pending' });
   }
 
-  return {
-    graph: {
-      nodes: [...nodeMap.values()],
-      edges: [...edgeMap.values()],
-    },
+  const nodes = [...nodeMap.values()];
+  const edges = filterIllegalEdges(nodes, [...edgeMap.values()]);
+
+  return consolidateNearDuplicates({
+    graph: { nodes, edges },
     pageMentions: [...mentionMap.values()],
-  };
+  });
+}
+
+function shortError(msg: string): string {
+  const oneLine = msg.replace(/\s+/g, ' ').trim();
+  // 502 HTML 体太长，只留状态要点
+  const gateway = oneLine.match(/OpenAI 请求失败 (\d+)/);
+  if (gateway && /Bad Gateway|502|503|504/i.test(oneLine)) {
+    return `上游 LLM ${gateway[1]}`;
+  }
+  return oneLine.length > 160 ? `${oneLine.slice(0, 160)}…` : oneLine;
 }

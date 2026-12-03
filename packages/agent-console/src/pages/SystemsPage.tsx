@@ -51,7 +51,7 @@ export function SystemsPage() {
   }
 
   return (
-    <div className="w-full">
+    <div className="page-scroll w-full">
       <div className="mb-20px flex flex-wrap items-start justify-between gap-12px">
         <div>
           <Typography.Title level={3} style={{ marginBottom: 8 }}>

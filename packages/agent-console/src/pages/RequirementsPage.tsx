@@ -1,15 +1,28 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Alert,
   Button,
-  Card,
   Checkbox,
-  Col,
+  Collapse,
+  Drawer,
   Empty,
-  Row,
+  Input,
+  Modal,
+  Segmented,
+  Select,
   Space,
+  Spin,
+  Steps,
   Table,
   Tag,
+  Tooltip,
   Typography,
   Upload,
   message as antMessage,
@@ -19,40 +32,210 @@ import {
   CloseOutlined,
   CloudUploadOutlined,
   DeleteOutlined,
+  ExperimentOutlined,
   EyeOutlined,
+  FileSearchOutlined,
+  InboxOutlined,
   ReloadOutlined,
   SendOutlined,
 } from '@ant-design/icons';
 import type {
   KnowledgeDocumentMeta,
+  KnowledgeDocumentRole,
+  KnowledgeEvidence,
+  KnowledgeFeatureEdgeRel,
   KnowledgeGraphDraft,
+  KnowledgeGraphEdge,
+  KnowledgeGraphFeatureNode,
+  KnowledgeNodeKind,
+  KnowledgePageMention,
+  KnowledgePlanResult,
   KnowledgePriority,
   KnowledgeReviewStatus,
 } from '@pantomime/agent-protocol';
 import type { ConnectedSystem } from '../context/SystemContext';
 import {
+  agentReviewKnowledge,
   batchReviewKnowledge,
   deleteKnowledgeDocument,
   getKnowledgeDocument,
   getKnowledgeDraft,
+  knowledgeDocumentFileUrl,
   listKnowledgeDocuments,
+  patchKnowledgeDocument,
+  planKnowledge,
   publishKnowledge,
   reprocessKnowledgeDocument,
   reviewKnowledgeItems,
+  trustNonP0Knowledge,
   uploadKnowledgeDocument,
+  type KnowledgeDocumentDetail,
 } from '../knowledgeApi';
+import { documentPreviewPath } from '../navigation';
+import { HighlightedText } from '../components/HighlightedText';
+
+interface VerifyTarget {
+  kind: 'node' | 'edge' | 'mention';
+  title: ReactNode;
+  summary?: string;
+  evidence?: KnowledgeEvidence[];
+  sourceDocumentIds: string[];
+  focusNodeIds: string[];
+}
 
 const PRIORITIES: KnowledgePriority[] = ['P0', 'P1', 'P2', 'P3'];
 
+const PARSE_STATUS_LABEL: Record<string, string> = {
+  pending: '排队中',
+  parsing: '解析中',
+  extracting: '抽取中',
+  draft_ready: '已就绪',
+  failed: '失败',
+};
+
+const EDGE_REL_LABEL: Record<KnowledgeFeatureEdgeRel, string> = {
+  contains: '包含',
+  depends_on: '依赖',
+  prerequisite: '前置',
+  related: '相关',
+};
+
+const PRIORITY_HINT: Record<KnowledgePriority, string> = {
+  P0: '冲突 / 需优先确认',
+  P1: '低置信，建议核对',
+  P2: '关键关系（包含 / 依赖等）',
+  P3: '高置信功能节点，可批量通过',
+};
+
+const NODE_KIND_LABEL: Record<KnowledgeNodeKind, string> = {
+  module: '模块',
+  page: '页面',
+  feature: '功能',
+};
+
+type ReviewSection = 'skeleton' | 'anomaly' | 'features' | 'auto_spot';
+
+const REVIEW_SECTION_OPTIONS: Array<{
+  value: ReviewSection;
+  label: string;
+}> = [
+  { value: 'skeleton', label: '骨架' },
+  { value: 'anomaly', label: '异常' },
+  { value: 'features', label: '功能待审' },
+  { value: 'auto_spot', label: '自动过抽检' },
+];
+
+const REVIEW_SECTION_HINT: Record<ReviewSection, string> = {
+  skeleton:
+    '默认主路径：只审模块 / 页面骨架。建议先点「Agent 回源审阅」再人工看剩余项。',
+  anomaly:
+    '仅看冲突（P0）等确需人判的问题。缺摘录项可先跑 Agent 回源；废弃页面提及会被自动拒绝。',
+  features: '熟手可跳过；功能点默认应由自动审消化。可用「信任非 P0」一键放行。',
+  auto_spot: '机检 / Agent 已自动接受的节点，抽检后退回即可。',
+};
+
+type DocsStep = 'docs' | 'review' | 'publish';
+
+const DOCS_STEPS: Array<{ key: DocsStep; title: string }> = [
+  { key: 'docs', title: '文档' },
+  { key: 'review', title: '审阅' },
+  { key: 'publish', title: '发布' },
+];
+
+function parseDocsStep(raw: string | null): DocsStep {
+  if (raw === 'review' || raw === 'publish' || raw === 'docs') return raw;
+  return 'docs';
+}
+
+function resolveNodeKind(node: KnowledgeGraphFeatureNode): KnowledgeNodeKind {
+  return node.kind ?? 'feature';
+}
+
+function hasEvidenceQuote(evidence?: KnowledgeEvidence[]): boolean {
+  return (evidence ?? []).some((e) => Boolean(e.quote?.trim()));
+}
+
+function isPendingAnomaly(
+  priority: KnowledgePriority,
+  evidence?: KnowledgeEvidence[],
+): boolean {
+  return priority === 'P0' || !hasEvidenceQuote(evidence);
+}
+
+function confirmAction(options: {
+  title: string;
+  content: ReactNode;
+  okText?: string;
+  okType?: 'primary' | 'danger';
+}): Promise<boolean> {
+  return new Promise((resolve) => {
+    Modal.confirm({
+      title: options.title,
+      content: options.content,
+      okText: options.okText ?? '确认',
+      cancelText: '取消',
+      okButtonProps: {
+        danger: options.okType === 'danger',
+      },
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+    });
+  });
+}
+
 export function RequirementsPage({ system }: { system: ConnectedSystem }) {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [docs, setDocs] = useState<KnowledgeDocumentMeta[]>([]);
   const [draft, setDraft] = useState<KnowledgeGraphDraft | null>(null);
   const [priorityTab, setPriorityTab] = useState<KnowledgePriority>('P0');
-  const [preview, setPreview] = useState<string>('');
-  const [previewOpen, setPreviewOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showMentions, setShowMentions] = useState(false);
+  const [planInput, setPlanInput] = useState('');
+  const [planResult, setPlanResult] = useState<KnowledgePlanResult | null>(
+    null,
+  );
+  const [planBusy, setPlanBusy] = useState(false);
+  const [verifyTarget, setVerifyTarget] = useState<VerifyTarget | null>(null);
+  const [highlightNodeId, setHighlightNodeId] = useState<string | null>(null);
+  const [uploadDocumentRole, setUploadDocumentRole] =
+    useState<KnowledgeDocumentRole>('requirement');
+  const [docRoleFilter, setDocRoleFilter] = useState<
+    'all' | KnowledgeDocumentRole
+  >('all');
+  const [pendingUploadFile, setPendingUploadFile] = useState<File | null>(null);
+  const [uploadModalRole, setUploadModalRole] =
+    useState<KnowledgeDocumentRole>('requirement');
+  const [uploadModalHint, setUploadModalHint] = useState('');
+  const [showPlan, setShowPlan] = useState(false);
+  const [hintEditDoc, setHintEditDoc] = useState<KnowledgeDocumentMeta | null>(
+    null,
+  );
+  const [hintEditValue, setHintEditValue] = useState('');
+  const [reviewSection, setReviewSection] = useState<ReviewSection>('skeleton');
+
+  const activeStep = parseDocsStep(searchParams.get('step'));
+
+  function setActiveStep(step: DocsStep) {
+    const next = new URLSearchParams(searchParams);
+    if (step === 'docs') next.delete('step');
+    else next.set('step', step);
+    setSearchParams(next, { replace: true });
+  }
+
+  async function onPlan() {
+    setPlanBusy(true);
+    setError(null);
+    try {
+      const result = await planKnowledge(system.id, planInput);
+      setPlanResult(result);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPlanBusy(false);
+    }
+  }
 
   const refresh = useCallback(async () => {
     const [d, g] = await Promise.all([
@@ -105,29 +288,310 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
     for (const e of draft.graph.edges) {
       if (e.reviewStatus === 'pending') counts[e.priority] += 1;
     }
+    for (const m of draft.pageMentions) {
+      if (m.reviewStatus === 'pending') counts[m.priority] += 1;
+    }
     return counts;
   }, [draft]);
 
-  const reviewNodes =
-    draft?.graph.nodes.filter(
-      (n) => n.reviewStatus === 'pending' && n.priority === priorityTab,
-    ) ?? [];
-  const reviewEdges =
-    draft?.graph.edges.filter(
-      (e) => e.reviewStatus === 'pending' && e.priority === priorityTab,
-    ) ?? [];
-  const reviewMentions =
-    showMentions && draft
-      ? draft.pageMentions.filter(
-          (m) => m.reviewStatus === 'pending' && m.priority === priorityTab,
-        )
-      : [];
+  const nodeByRef = useMemo(() => {
+    const map = new Map<string, KnowledgeGraphFeatureNode>();
+    if (!draft) return map;
+    for (const n of draft.graph.nodes) {
+      map.set(n.id, n);
+      map.set(n.featureId, n);
+    }
+    return map;
+  }, [draft]);
 
-  async function onUpload(file: File) {
+  useEffect(() => {
+    const reviewNode = searchParams.get('reviewNode');
+    if (!reviewNode || !draft) return;
+
+    const node = draft.graph.nodes.find((n) => n.id === reviewNode);
+    const next = new URLSearchParams(searchParams);
+    next.set('step', 'review');
+    next.delete('reviewNode');
+    setSearchParams(next, { replace: true });
+
+    if (!node) {
+      antMessage.warning('未找到要审阅的功能节点');
+      return;
+    }
+
+    if (node.reviewStatus !== 'pending') {
+      const statusLabel =
+        node.reviewStatus === 'accepted'
+          ? '已接受'
+          : node.reviewStatus === 'rejected'
+            ? '已拒绝'
+            : node.reviewStatus;
+      antMessage.info(`「${node.title}」当前为${statusLabel}，不在待审列表`);
+      return;
+    }
+
+    setPriorityTab(node.priority);
+    setHighlightNodeId(node.id);
+    const kind = resolveNodeKind(node);
+    if (kind === 'module' || kind === 'page') {
+      setReviewSection('skeleton');
+    } else if (isPendingAnomaly(node.priority, node.evidence)) {
+      setReviewSection('anomaly');
+    } else {
+      setReviewSection('features');
+    }
+  }, [draft, searchParams, setSearchParams]);
+
+  useEffect(() => {
+    if (!highlightNodeId) return;
+    const el = document.querySelector(
+      `[data-review-node-id="${CSS.escape(highlightNodeId)}"]`,
+    );
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    const t = window.setTimeout(() => setHighlightNodeId(null), 2000);
+    return () => window.clearTimeout(t);
+  }, [highlightNodeId, priorityTab, reviewSection]);
+
+  const sectionCounts = useMemo(() => {
+    const counts = {
+      skeleton: 0,
+      anomaly: 0,
+      features: 0,
+      auto_spot: 0,
+    };
+    if (!draft) return counts;
+    for (const n of draft.graph.nodes) {
+      if (n.reviewStatus === 'pending') {
+        const kind = resolveNodeKind(n);
+        const anomaly = isPendingAnomaly(n.priority, n.evidence);
+        if (kind === 'module' || kind === 'page') counts.skeleton += 1;
+        if (anomaly) counts.anomaly += 1;
+        // 功能待审：仅非异常的 feature，避免与异常区重复计数
+        if (kind === 'feature' && !anomaly) counts.features += 1;
+      }
+      if (
+        n.reviewStatus === 'accepted' &&
+        n.autoReview?.autoAccepted === true
+      ) {
+        counts.auto_spot += 1;
+      }
+    }
+    for (const e of draft.graph.edges) {
+      if (
+        e.reviewStatus === 'pending' &&
+        isPendingAnomaly(e.priority, e.evidence)
+      ) {
+        counts.anomaly += 1;
+      }
+    }
+    for (const m of draft.pageMentions) {
+      if (
+        m.reviewStatus === 'pending' &&
+        isPendingAnomaly(m.priority, m.evidence)
+      ) {
+        counts.anomaly += 1;
+      }
+    }
+    return counts;
+  }, [draft]);
+
+  /** 功能待审分区的 P0–P3：只统计非异常的 pending feature */
+  const featurePriorityCounts = useMemo(() => {
+    const counts: Record<KnowledgePriority, number> = {
+      P0: 0,
+      P1: 0,
+      P2: 0,
+      P3: 0,
+    };
+    if (!draft) return counts;
+    for (const n of draft.graph.nodes) {
+      if (n.reviewStatus !== 'pending') continue;
+      if (resolveNodeKind(n) !== 'feature') continue;
+      if (isPendingAnomaly(n.priority, n.evidence)) continue;
+      counts[n.priority] += 1;
+    }
+    return counts;
+  }, [draft]);
+
+  const skeletonNodes = useMemo(() => {
+    if (!draft) return [];
+    return draft.graph.nodes
+      .filter((n) => {
+        if (n.reviewStatus !== 'pending') return false;
+        const kind = resolveNodeKind(n);
+        return kind === 'module' || kind === 'page';
+      })
+      .sort(
+        (a, b) =>
+          PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority),
+      );
+  }, [draft]);
+
+  const anomalyNodes = useMemo(() => {
+    if (!draft) return [];
+    return draft.graph.nodes
+      .filter(
+        (n) =>
+          n.reviewStatus === 'pending' &&
+          isPendingAnomaly(n.priority, n.evidence),
+      )
+      .sort(
+        (a, b) =>
+          PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority),
+      );
+  }, [draft]);
+
+  const anomalyEdges = useMemo(() => {
+    if (!draft) return [];
+    return draft.graph.edges
+      .filter(
+        (e) =>
+          e.reviewStatus === 'pending' &&
+          isPendingAnomaly(e.priority, e.evidence),
+      )
+      .sort(
+        (a, b) =>
+          PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority),
+      );
+  }, [draft]);
+
+  const anomalyMentions = useMemo(() => {
+    if (!draft) return [];
+    return draft.pageMentions
+      .filter(
+        (m) =>
+          m.reviewStatus === 'pending' &&
+          isPendingAnomaly(m.priority, m.evidence),
+      )
+      .sort(
+        (a, b) =>
+          PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority),
+      );
+  }, [draft]);
+
+  const reviewFeatureNodes = useMemo(() => {
+    if (!draft) return [];
+    return draft.graph.nodes.filter(
+      (n) =>
+        n.reviewStatus === 'pending' &&
+        resolveNodeKind(n) === 'feature' &&
+        n.priority === priorityTab &&
+        !isPendingAnomaly(n.priority, n.evidence),
+    );
+  }, [draft, priorityTab]);
+
+  /** 功能区只展示「正常」待审边；缺摘录/P0 的边只在异常区 */
+  const reviewEdges = useMemo(() => {
+    if (!draft) return [];
+    return draft.graph.edges.filter(
+      (e) =>
+        e.reviewStatus === 'pending' &&
+        e.priority === priorityTab &&
+        !isPendingAnomaly(e.priority, e.evidence),
+    );
+  }, [draft, priorityTab]);
+
+  const reviewMentions = useMemo(() => {
+    if (!showMentions || !draft) return [];
+    return draft.pageMentions.filter(
+      (m) =>
+        m.reviewStatus === 'pending' &&
+        m.priority === priorityTab &&
+        !isPendingAnomaly(m.priority, m.evidence),
+    );
+  }, [draft, priorityTab, showMentions]);
+
+  const autoSpotNodes = useMemo(() => {
+    if (!draft) return [];
+    return draft.graph.nodes
+      .filter(
+        (n) =>
+          n.reviewStatus === 'accepted' && n.autoReview?.autoAccepted === true,
+      )
+      .sort(
+        (a, b) =>
+          PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority),
+      );
+  }, [draft]);
+
+  const hasReviewItems = (() => {
+    switch (reviewSection) {
+      case 'skeleton':
+        return skeletonNodes.length > 0;
+      case 'anomaly':
+        return (
+          anomalyNodes.length + anomalyEdges.length + anomalyMentions.length > 0
+        );
+      case 'features':
+        return (
+          reviewFeatureNodes.length +
+            reviewEdges.length +
+            reviewMentions.length >
+          0
+        );
+      case 'auto_spot':
+        return autoSpotNodes.length > 0;
+      default:
+        return false;
+    }
+  })();
+
+  const reviewTotals = useMemo(() => {
+    const empty = { pending: 0, accepted: 0, rejected: 0 };
+    if (!draft) return empty;
+    const bump = (status: KnowledgeReviewStatus) => {
+      if (status === 'pending') empty.pending += 1;
+      else if (status === 'accepted') empty.accepted += 1;
+      else if (status === 'rejected') empty.rejected += 1;
+    };
+    for (const n of draft.graph.nodes) bump(n.reviewStatus);
+    for (const e of draft.graph.edges) bump(e.reviewStatus);
+    for (const m of draft.pageMentions) bump(m.reviewStatus);
+    return empty;
+  }, [draft]);
+  const pendingTotal = reviewTotals.pending;
+  const acceptedTotal = reviewTotals.accepted;
+  const rejectedTotal = reviewTotals.rejected;
+  const mentionPending =
+    draft?.pageMentions.filter((m) => m.reviewStatus === 'pending').length ?? 0;
+
+  const filteredDocs = useMemo(() => {
+    if (docRoleFilter === 'all') return docs;
+    return docs.filter(
+      (d) => (d.documentRole ?? 'requirement') === docRoleFilter,
+    );
+  }, [docs, docRoleFilter]);
+
+  const stepHint: Record<DocsStep, string> = {
+    docs: '上传并等待解析抽取完成后，再到「审阅」。',
+    review: '先过骨架与异常，再在「功能待审」按档处理；自动过项可抽检退回。',
+    publish: '确认 accepted 后手动发布知识包。',
+  };
+
+  function openUploadModal(file: File) {
+    setPendingUploadFile(file);
+    setUploadModalRole(uploadDocumentRole);
+    setUploadModalHint('');
+  }
+
+  function closeUploadModal() {
+    setPendingUploadFile(null);
+    setUploadModalHint('');
+  }
+
+  async function confirmUpload(options?: { skipHint?: boolean }) {
+    if (!pendingUploadFile) return;
+    const file = pendingUploadFile;
+    const role = uploadModalRole;
+    const hint = options?.skipHint ? '' : uploadModalHint.trim();
     setBusy(true);
     setError(null);
     try {
-      await uploadKnowledgeDocument(system.id, file);
+      await uploadKnowledgeDocument(system.id, file, role, hint || undefined);
+      setUploadDocumentRole(role);
+      closeUploadModal();
       antMessage.success(`已上传 ${file.name}，正在解析/抽取…`);
       await refresh();
     } catch (err) {
@@ -135,16 +599,27 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
     } finally {
       setBusy(false);
     }
-    return false;
   }
 
-  async function openPreview(docId: string) {
+  async function onPatchDoc(
+    documentId: string,
+    patch: {
+      documentRole?: KnowledgeDocumentRole;
+      extractHint?: string | null;
+    },
+  ): Promise<boolean> {
+    setBusy(true);
+    setError(null);
     try {
-      const doc = await getKnowledgeDocument(system.id, docId);
-      setPreview(doc.parsedText || '（尚无解析文本）');
-      setPreviewOpen(true);
+      await patchKnowledgeDocument(system.id, documentId, patch);
+      await refresh();
+      antMessage.success('已更新文档元数据（不会自动重新抽取，需手动重处理）');
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      return false;
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -160,6 +635,37 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
         { kind, id, reviewStatus },
       ]);
       setDraft(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runAgentReview() {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await agentReviewKnowledge(system.id);
+      setDraft(next);
+      antMessage.success(
+        '已完成 Agent 回源审阅（补依据 + 自动接受 + 清理废弃提及）',
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function trustNonP0() {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await trustNonP0Knowledge(system.id);
+      setDraft(next);
+      antMessage.success('已接受全部非 P0 待审项（废弃页面提及已拒绝）');
+      setReviewSection('skeleton');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -187,15 +693,16 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
   }
 
   async function onPublish() {
-    if (pendingCounts.P0 > 0) {
-      const ok = window.confirm(
-        `仍有 ${pendingCounts.P0} 条 P0 未处理，确定发布？（正式版仅含已接受项）`,
-      );
-      if (!ok) return;
-    } else {
-      const ok = window.confirm('确认发布当前草稿中全部已接受的功能与关系？');
-      if (!ok) return;
-    }
+    const ok = await confirmAction({
+      title: '确认发布？',
+      content:
+        pendingCounts.P0 > 0
+          ? `仍有 ${pendingCounts.P0} 条 P0 未处理。正式版仅含已接受项，确定继续发布？`
+          : '将发布当前草稿中全部已接受的功能与关系。',
+      okText: '发布',
+    });
+    if (!ok) return;
+
     setBusy(true);
     setError(null);
     try {
@@ -210,6 +717,67 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
     }
   }
 
+  async function onReprocessDoc(row: KnowledgeDocumentMeta) {
+    const ok = await confirmAction({
+      title: '确认重新处理？',
+      content: `将重新解析并抽取「${row.filename}」，可能改写相关草稿节点。`,
+      okText: '重处理',
+    });
+    if (!ok) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await reprocessKnowledgeDocument(system.id, row.id);
+      await refresh();
+      antMessage.success(`已开始重处理「${row.filename}」`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onDeleteDoc(row: KnowledgeDocumentMeta) {
+    const ok = await confirmAction({
+      title: '确认删除文档？',
+      content: `删除「${row.filename}」后不可恢复，并将清理其贡献的草稿来源。`,
+      okText: '删除',
+      okType: 'danger',
+    });
+    if (!ok) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await deleteKnowledgeDocument(system.id, row.id);
+      await refresh();
+      antMessage.success(`已删除「${row.filename}」`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openHintEditor(row: KnowledgeDocumentMeta) {
+    setHintEditDoc(row);
+    setHintEditValue(row.extractHint ?? '');
+  }
+
+  function closeHintEditor() {
+    setHintEditDoc(null);
+    setHintEditValue('');
+  }
+
+  async function saveHintEditor() {
+    if (!hintEditDoc) return;
+    const ok = await onPatchDoc(hintEditDoc.id, {
+      extractHint: hintEditValue.trim() || null,
+    });
+    if (ok) closeHintEditor();
+  }
+
+  const HINT_PREVIEW_LEN = 28;
+
   const docColumns = [
     {
       title: '文件',
@@ -218,13 +786,74 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
       ellipsis: true,
     },
     {
+      title: '类型',
+      dataIndex: 'documentRole',
+      key: 'documentRole',
+      width: 112,
+      render: (
+        role: KnowledgeDocumentRole | undefined,
+        row: KnowledgeDocumentMeta,
+      ) => (
+        <Select<KnowledgeDocumentRole>
+          size="small"
+          disabled={busy}
+          value={role ?? 'requirement'}
+          style={{ width: 96 }}
+          options={[
+            { value: 'requirement', label: '需求' },
+            { value: 'tech', label: '技术' },
+          ]}
+          onChange={(v) => void onPatchDoc(row.id, { documentRole: v })}
+        />
+      ),
+    },
+    {
+      title: '抽取提示',
+      dataIndex: 'extractHint',
+      key: 'extractHint',
+      width: 140,
+      ellipsis: true,
+      render: (hint: string | undefined, row: KnowledgeDocumentMeta) => {
+        const text = hint?.trim();
+        if (!text) {
+          return (
+            <Typography.Link
+              className="text-13px!"
+              type="secondary"
+              onClick={() => openHintEditor(row)}
+            >
+              —
+            </Typography.Link>
+          );
+        }
+        const truncated =
+          text.length > HINT_PREVIEW_LEN
+            ? `${text.slice(0, HINT_PREVIEW_LEN)}…`
+            : text;
+        return (
+          <Tooltip title={text}>
+            <Typography.Link
+              className="text-13px!"
+              onClick={() => openHintEditor(row)}
+            >
+              {truncated}
+            </Typography.Link>
+          </Tooltip>
+        );
+      },
+    },
+    {
       title: '状态',
       dataIndex: 'parseStatus',
       key: 'parseStatus',
       width: 160,
       render: (status: string, row: KnowledgeDocumentMeta) => (
         <Space direction="vertical" size={0}>
-          <Tag color={statusColor(status)}>{status}</Tag>
+          <Tag color={statusColor(status, Boolean(row.error))}>
+            {status === 'draft_ready' && row.error
+              ? '部分就绪'
+              : (PARSE_STATUS_LABEL[status] ?? status)}
+          </Tag>
           {row.error ? (
             <Typography.Text type="danger" className="text-12px!">
               {row.error}
@@ -249,7 +878,7 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
           <Button
             size="small"
             icon={<EyeOutlined />}
-            onClick={() => void openPreview(row.id)}
+            onClick={() => navigate(documentPreviewPath(system.id, row.id))}
           >
             预览
           </Button>
@@ -257,13 +886,7 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
             size="small"
             icon={<ReloadOutlined />}
             disabled={busy}
-            onClick={() =>
-              void reprocessKnowledgeDocument(system.id, row.id)
-                .then(refresh)
-                .catch((err) =>
-                  setError(err instanceof Error ? err.message : String(err)),
-                )
-            }
+            onClick={() => void onReprocessDoc(row)}
           >
             重处理
           </Button>
@@ -272,13 +895,7 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
             danger
             icon={<DeleteOutlined />}
             disabled={busy}
-            onClick={() =>
-              void deleteKnowledgeDocument(system.id, row.id)
-                .then(refresh)
-                .catch((err) =>
-                  setError(err instanceof Error ? err.message : String(err)),
-                )
-            }
+            onClick={() => void onDeleteDoc(row)}
           >
             删除
           </Button>
@@ -287,269 +904,1335 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
     },
   ];
 
+  const uploadProps = {
+    accept: '.md,.txt,.docx,.pdf',
+    showUploadList: false as const,
+    beforeUpload: (file: File) => {
+      openUploadModal(file);
+      return false;
+    },
+    disabled: busy || Boolean(pendingUploadFile),
+  };
+
   return (
-    <div className="w-full">
-      <div className="mb-16px flex flex-wrap items-start justify-between gap-12px">
-        <div>
-          <Typography.Title level={3} className="mb-4px!">
-            需求文档{' '}
-            <Tag color="blue">{system.name}</Tag>
-          </Typography.Title>
-          <Typography.Paragraph type="secondary" className="mb-0! max-w-880px">
-            上传业务/产品文档，自动解析分块并抽取功能关系草稿；按优先级审阅后手动发布。
-          </Typography.Paragraph>
-        </div>
-        <Upload
-          accept=".md,.txt,.docx,.pdf"
-          showUploadList={false}
-          beforeUpload={(file) => {
-            void onUpload(file);
-            return false;
-          }}
-          disabled={busy}
-        >
-          <Button type="primary" icon={<CloudUploadOutlined />} loading={busy}>
-            上传文档
-          </Button>
-        </Upload>
-      </div>
-
-      {error ? (
-        <Alert
-          className="mb-16px"
-          type="error"
-          showIcon
-          closable
-          message="请求失败"
-          description={
-            <div>
-              <div>{error}</div>
-              <Typography.Paragraph type="secondary" className="mb-0! mt-8px!">
-                若为新建库，请先执行 <Typography.Text code>db/init/003_knowledge.sql</Typography.Text>
-                ，或临时开启 <Typography.Text code>TYPEORM_SYNC=true</Typography.Text> 后重启
-                server。
-              </Typography.Paragraph>
-            </div>
-          }
-          onClose={() => setError(null)}
+    <div className="page-scroll w-full">
+      <div className="mb-8px flex flex-wrap items-center gap-10px">
+        <Typography.Title level={4} className="mb-0! mt-0!">
+          {system.name}
+        </Typography.Title>
+        <Segmented
+          value={activeStep}
+          onChange={(v) => setActiveStep(v as DocsStep)}
+          options={DOCS_STEPS.map((s) => ({ label: s.title, value: s.key }))}
         />
-      ) : null}
-
-      <Row gutter={[16, 16]}>
-        <Col span={24}>
-          <Card title="文档" size="small">
-            <Table
-              rowKey="id"
-              size="middle"
-              pagination={docs.length > 8 ? { pageSize: 8 } : false}
-              dataSource={docs}
-              columns={docColumns}
-              locale={{
-                emptyText: <Empty description="尚未上传文档" />,
-              }}
+        <div className="flex-1 min-w-8px" />
+        {activeStep === 'docs' ? (
+          <Space wrap size={8} align="center">
+            <Typography.Text type="secondary" className="text-13px!">
+              筛选
+            </Typography.Text>
+            <Select<'all' | KnowledgeDocumentRole>
+              value={docRoleFilter}
+              disabled={busy}
+              style={{ width: 120 }}
+              options={[
+                { value: 'all', label: '全部类型' },
+                { value: 'requirement', label: '需求' },
+                { value: 'tech', label: '技术' },
+              ]}
+              onChange={setDocRoleFilter}
             />
-            {previewOpen ? (
-              <Card
-                size="small"
-                className="mt-12px"
-                title="解析预览"
-                extra={
-                  <Button type="link" onClick={() => setPreviewOpen(false)}>
-                    关闭
-                  </Button>
-                }
+            <Upload {...uploadProps}>
+              <Button
+                type="primary"
+                icon={<CloudUploadOutlined />}
+                loading={busy}
               >
-                <pre className="m-0 max-h-280px overflow-auto text-12px whitespace-pre-wrap bg-#fafafa p-12px rounded-8px">
-                  {preview}
-                </pre>
-              </Card>
-            ) : null}
-          </Card>
-        </Col>
-
-        <Col span={24}>
-          <Card
+                上传文档
+              </Button>
+            </Upload>
+          </Space>
+        ) : null}
+        {activeStep === 'review' || activeStep === 'publish' ? (
+          <Button
             size="small"
-            title="优先级审阅"
-            extra={
-              <Space wrap>
+            type={showPlan ? 'primary' : 'default'}
+            ghost={showPlan}
+            icon={<ExperimentOutlined />}
+            onClick={() => setShowPlan((v) => !v)}
+          >
+            {showPlan ? '收起试规划' : '试规划'}
+          </Button>
+        ) : null}
+        {activeStep === 'review' ? (
+          <Space wrap size={8}>
+            <Button
+              size="small"
+              type="primary"
+              disabled={busy || !draft}
+              loading={busy}
+              icon={<FileSearchOutlined />}
+              onClick={() => void runAgentReview()}
+            >
+              Agent 回源审阅
+            </Button>
+            <Button
+              size="small"
+              disabled={busy || !draft}
+              icon={<CheckOutlined />}
+              onClick={() => void trustNonP0()}
+            >
+              信任非 P0
+            </Button>
+            {reviewSection === 'features' ? (
+              <>
                 <Checkbox
                   checked={showMentions}
                   onChange={(e) => setShowMentions(e.target.checked)}
                 >
-                  显示页面提及
+                  页面提及
                 </Checkbox>
                 <Button
+                  size="small"
                   disabled={busy}
                   icon={<CheckOutlined />}
                   onClick={() => void batch('accepted')}
                 >
-                  本档批量接受
+                  本档接受
                 </Button>
                 <Button
+                  size="small"
                   disabled={busy}
                   icon={<CloseOutlined />}
                   onClick={() => void batch('rejected')}
                 >
-                  本档批量拒绝
+                  本档拒绝
                 </Button>
-                <Button
-                  type="primary"
-                  disabled={busy}
-                  icon={<SendOutlined />}
-                  onClick={() => void onPublish()}
-                >
-                  手动发布
-                </Button>
-              </Space>
-            }
+              </>
+            ) : null}
+          </Space>
+        ) : null}
+        {activeStep === 'publish' ? (
+          <Button
+            type="primary"
+            icon={<SendOutlined />}
+            disabled={busy || !draft}
+            loading={busy}
+            onClick={() => void onPublish()}
           >
-            <Space wrap className="mb-16px">
+            手动发布
+          </Button>
+        ) : null}
+      </div>
+
+      <Typography.Paragraph type="secondary" className="mb-10px! text-13px!">
+        {stepHint[activeStep]}
+      </Typography.Paragraph>
+
+      {error ? (
+        <Alert
+          className="mb-12px"
+          type="error"
+          showIcon
+          closable
+          message={error}
+          description="若为本地新库，请检查知识库建表与 server 日志。"
+          onClose={() => setError(null)}
+        />
+      ) : null}
+
+      {showPlan && (activeStep === 'review' || activeStep === 'publish') ? (
+        <div className="mb-12px p-12px rounded-8px border border-line bg-#fafbfc">
+          <Typography.Text strong className="mb-6px block">
+            <ExperimentOutlined className="mr-6px" />
+            试规划
+          </Typography.Text>
+          <Space.Compact className="w-full">
+            <Input
+              value={planInput}
+              onChange={(e) => setPlanInput(e.target.value)}
+              placeholder="例如：加入 1111 课程 / 工作台有哪些模块"
+              onPressEnter={() => void onPlan()}
+            />
+            <Button
+              type="primary"
+              loading={planBusy}
+              onClick={() => void onPlan()}
+            >
+              生成规划
+            </Button>
+          </Space.Compact>
+          {planResult ? (
+            <div className="mt-8px">
+              <PlanResultView result={planResult} />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {activeStep === 'docs' ? (
+        <div>
+          {docs.length === 0 ? (
+            <div>
+              <Upload.Dragger {...uploadProps} className="docs-upload-drop">
+                <p className="ant-upload-drag-icon">
+                  <InboxOutlined />
+                </p>
+                <p className="ant-upload-text">点击或拖拽文档到此处</p>
+                <p className="ant-upload-hint">
+                  支持 .md / .txt / .docx / .pdf ·
+                  选文件后可指定类型与可选提示词
+                </p>
+              </Upload.Dragger>
+            </div>
+          ) : (
+            <Table
+              rowKey="id"
+              size="middle"
+              pagination={filteredDocs.length > 8 ? { pageSize: 8 } : false}
+              locale={{
+                emptyText:
+                  docRoleFilter === 'all' ? '暂无文档' : '当前筛选下无文档',
+              }}
+              dataSource={filteredDocs}
+              columns={docColumns}
+            />
+          )}
+        </div>
+      ) : null}
+
+      {activeStep === 'review' ? (
+        <div>
+          <Segmented<ReviewSection>
+            className="mb-10px"
+            value={reviewSection}
+            onChange={(v) => setReviewSection(v)}
+            options={REVIEW_SECTION_OPTIONS.map((o) => ({
+              value: o.value,
+              label: (
+                <span>
+                  {o.label}
+                  <Tag className="ml-6px mr-0!">{sectionCounts[o.value]}</Tag>
+                </span>
+              ),
+            }))}
+          />
+          <Typography.Paragraph
+            type="secondary"
+            className="mb-10px! text-13px!"
+          >
+            {REVIEW_SECTION_HINT[reviewSection]}
+          </Typography.Paragraph>
+
+          {reviewSection === 'features' ? (
+            <Space wrap className="mb-10px">
               {PRIORITIES.map((p) => (
                 <Button
                   key={p}
+                  size="small"
                   type={priorityTab === p ? 'primary' : 'default'}
                   onClick={() => setPriorityTab(p)}
                 >
                   {p}
-                  <Tag className="ml-6px mr-0!">{pendingCounts[p]}</Tag>
+                  <Tag className="ml-6px mr-0!">{featurePriorityCounts[p]}</Tag>
                 </Button>
               ))}
             </Space>
+          ) : null}
 
-            {!draft ? (
-              <Empty description="暂无草稿。上传文档并完成抽取后出现。" />
-            ) : (
-              <Row gutter={[16, 16]}>
-                <Col xs={24} xl={12}>
-                  <ReviewCard
-                    title="功能节点"
-                    empty="本档无待确认功能"
-                    items={reviewNodes.map((n) => ({
-                      id: n.id,
+          {reviewSection === 'features' ? (
+            <Typography.Paragraph
+              type="secondary"
+              className="mb-12px! text-13px!"
+            >
+              {PRIORITY_HINT[priorityTab]}
+              {priorityTab === 'P2'
+                ? ' · 本档多为关系；功能节点通常在 P3'
+                : null}
+            </Typography.Paragraph>
+          ) : null}
+
+          {!draft ? (
+            <Empty description="暂无草稿。上传文档并完成抽取后出现。" />
+          ) : !hasReviewItems ? (
+            <Empty
+              description={
+                reviewSection === 'features'
+                  ? `本档 ${priorityTab} 已全部处理，或暂无待审项`
+                  : '本分区暂无待处理项'
+              }
+            />
+          ) : reviewSection === 'skeleton' ? (
+            <Space direction="vertical" className="w-full" size={10}>
+              {skeletonNodes.map((n) => (
+                <FeatureReviewItem
+                  key={n.id}
+                  node={n}
+                  busy={busy}
+                  highlighted={highlightNodeId === n.id}
+                  onVerify={() =>
+                    setVerifyTarget({
+                      kind: 'node',
                       title: n.title,
-                      desc: `${n.featureId} · conf ${n.confidence.toFixed(2)}`,
-                      body: n.summary,
-                    }))}
+                      summary: n.summary,
+                      evidence: n.evidence,
+                      sourceDocumentIds: n.sourceDocumentIds,
+                      focusNodeIds: [n.id],
+                    })
+                  }
+                  onAccept={() => void setStatus('node', n.id, 'accepted')}
+                  onReject={() => void setStatus('node', n.id, 'rejected')}
+                />
+              ))}
+            </Space>
+          ) : reviewSection === 'anomaly' ? (
+            <Space direction="vertical" className="w-full" size={10}>
+              {anomalyNodes.map((n) => (
+                <FeatureReviewItem
+                  key={n.id}
+                  node={n}
+                  busy={busy}
+                  highlighted={highlightNodeId === n.id}
+                  anomalyHints={[
+                    n.priority === 'P0' ? 'P0' : null,
+                    !hasEvidenceQuote(n.evidence) ? '缺摘录' : null,
+                  ]}
+                  onVerify={() =>
+                    setVerifyTarget({
+                      kind: 'node',
+                      title: n.title,
+                      summary: n.summary,
+                      evidence: n.evidence,
+                      sourceDocumentIds: n.sourceDocumentIds,
+                      focusNodeIds: [n.id],
+                    })
+                  }
+                  onAccept={() => void setStatus('node', n.id, 'accepted')}
+                  onReject={() => void setStatus('node', n.id, 'rejected')}
+                />
+              ))}
+              {anomalyEdges.map((e) => (
+                <EdgeReviewItem
+                  key={e.id}
+                  edge={e}
+                  resolve={nodeByRef}
+                  busy={busy}
+                  anomalyHints={[
+                    e.priority === 'P0' ? 'P0' : null,
+                    !hasEvidenceQuote(e.evidence) ? '缺摘录' : null,
+                  ]}
+                  onVerify={() =>
+                    setVerifyTarget({
+                      kind: 'edge',
+                      title: `${resolveNodeTitle(e.from, nodeByRef)} ${EDGE_REL_LABEL[e.rel]} ${resolveNodeTitle(e.to, nodeByRef)}`,
+                      evidence: e.evidence,
+                      sourceDocumentIds: e.sourceDocumentIds,
+                      focusNodeIds: [e.from, e.to],
+                    })
+                  }
+                  onAccept={() => void setStatus('edge', e.id, 'accepted')}
+                  onReject={() => void setStatus('edge', e.id, 'rejected')}
+                />
+              ))}
+              {anomalyMentions.map((m) => (
+                <ReviewItemShell
+                  key={m.id}
+                  badge="页面提及"
+                  badgeColor="purple"
+                  title={m.label}
+                  meta={[
+                    m.hintedPath ? `路径提示 ${m.hintedPath}` : null,
+                    `置信 ${m.confidence.toFixed(2)}`,
+                    m.priority === 'P0' ? 'P0' : null,
+                    !hasEvidenceQuote(m.evidence) ? '缺摘录' : null,
+                  ]}
+                  evidence={m.evidence}
+                  busy={busy}
+                  onVerify={() =>
+                    setVerifyTarget({
+                      kind: 'mention',
+                      title: m.label,
+                      evidence: m.evidence,
+                      sourceDocumentIds: m.sourceDocumentIds,
+                      focusNodeIds: [],
+                    })
+                  }
+                  onAccept={() => void setStatus('mention', m.id, 'accepted')}
+                  onReject={() => void setStatus('mention', m.id, 'rejected')}
+                />
+              ))}
+            </Space>
+          ) : reviewSection === 'auto_spot' ? (
+            <Space direction="vertical" className="w-full" size={10}>
+              {autoSpotNodes.map((n) => (
+                <AutoSpotReviewItem
+                  key={n.id}
+                  node={n}
+                  busy={busy}
+                  onVerify={() =>
+                    setVerifyTarget({
+                      kind: 'node',
+                      title: n.title,
+                      summary: n.summary,
+                      evidence: n.evidence,
+                      sourceDocumentIds: n.sourceDocumentIds,
+                      focusNodeIds: [n.id],
+                    })
+                  }
+                  onReject={() => void setStatus('node', n.id, 'rejected')}
+                />
+              ))}
+            </Space>
+          ) : (
+            <div className="w-full">
+              <Collapse
+                defaultActiveKey={[]}
+                className="mb-10px"
+                items={[
+                  {
+                    key: 'pending-features',
+                    label: (
+                      <span>
+                        待审功能节点
+                        <Tag className="ml-8px">
+                          {reviewFeatureNodes.length}
+                        </Tag>
+                      </span>
+                    ),
+                    children: (
+                      <Space direction="vertical" className="w-full" size={10}>
+                        {reviewFeatureNodes.length === 0 ? (
+                          <Empty
+                            image={Empty.PRESENTED_IMAGE_SIMPLE}
+                            description={`本档 ${priorityTab} 暂无待审功能`}
+                          />
+                        ) : (
+                          reviewFeatureNodes.map((n) => (
+                            <FeatureReviewItem
+                              key={n.id}
+                              node={n}
+                              busy={busy}
+                              highlighted={highlightNodeId === n.id}
+                              onVerify={() =>
+                                setVerifyTarget({
+                                  kind: 'node',
+                                  title: n.title,
+                                  summary: n.summary,
+                                  evidence: n.evidence,
+                                  sourceDocumentIds: n.sourceDocumentIds,
+                                  focusNodeIds: [n.id],
+                                })
+                              }
+                              onAccept={() =>
+                                void setStatus('node', n.id, 'accepted')
+                              }
+                              onReject={() =>
+                                void setStatus('node', n.id, 'rejected')
+                              }
+                            />
+                          ))
+                        )}
+                      </Space>
+                    ),
+                  },
+                ]}
+              />
+              <Space direction="vertical" className="w-full" size={10}>
+                {reviewEdges.map((e) => (
+                  <EdgeReviewItem
+                    key={e.id}
+                    edge={e}
+                    resolve={nodeByRef}
                     busy={busy}
-                    onAccept={(id) => void setStatus('node', id, 'accepted')}
-                    onReject={(id) => void setStatus('node', id, 'rejected')}
+                    onVerify={() =>
+                      setVerifyTarget({
+                        kind: 'edge',
+                        title: `${resolveNodeTitle(e.from, nodeByRef)} ${EDGE_REL_LABEL[e.rel]} ${resolveNodeTitle(e.to, nodeByRef)}`,
+                        evidence: e.evidence,
+                        sourceDocumentIds: e.sourceDocumentIds,
+                        focusNodeIds: [e.from, e.to],
+                      })
+                    }
+                    onAccept={() => void setStatus('edge', e.id, 'accepted')}
+                    onReject={() => void setStatus('edge', e.id, 'rejected')}
                   />
-                </Col>
-                <Col xs={24} xl={12}>
-                  <ReviewCard
-                    title="关系边"
-                    empty="本档无待确认关系"
-                    items={reviewEdges.map((e) => ({
-                      id: e.id,
-                      title: `${e.from} —${e.rel}→ ${e.to}`,
-                      desc: `conf ${e.confidence.toFixed(2)}`,
-                    }))}
+                ))}
+                {reviewMentions.map((m) => (
+                  <ReviewItemShell
+                    key={m.id}
+                    badge="页面提及"
+                    badgeColor="purple"
+                    title={m.label}
+                    meta={[
+                      m.hintedPath ? `路径提示 ${m.hintedPath}` : null,
+                      `置信 ${m.confidence.toFixed(2)}`,
+                    ]}
+                    evidence={m.evidence}
                     busy={busy}
-                    onAccept={(id) => void setStatus('edge', id, 'accepted')}
-                    onReject={(id) => void setStatus('edge', id, 'rejected')}
-                  />
-                </Col>
-                {showMentions ? (
-                  <Col span={24}>
-                    <ReviewCard
-                      title="页面提及"
-                      empty="本档无待确认页面提及"
-                      items={reviewMentions.map((m) => ({
-                        id: m.id,
+                    onVerify={() =>
+                      setVerifyTarget({
+                        kind: 'mention',
                         title: m.label,
-                        desc: m.hintedPath,
-                      }))}
-                      busy={busy}
-                      onAccept={(id) =>
-                        void setStatus('mention', id, 'accepted')
-                      }
-                      onReject={(id) =>
-                        void setStatus('mention', id, 'rejected')
-                      }
-                    />
-                  </Col>
-                ) : null}
-              </Row>
-            )}
-          </Card>
-        </Col>
-      </Row>
+                        evidence: m.evidence,
+                        sourceDocumentIds: m.sourceDocumentIds,
+                        focusNodeIds: [],
+                      })
+                    }
+                    onAccept={() => void setStatus('mention', m.id, 'accepted')}
+                    onReject={() => void setStatus('mention', m.id, 'rejected')}
+                  />
+                ))}
+              </Space>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {activeStep === 'publish' ? (
+        <div className="p-16px rounded-8px border border-line bg-#fafbfc w-full">
+          <Space direction="vertical" size={10} className="w-full">
+            <Typography.Text>
+              待审 {pendingTotal} · 已接受 {acceptedTotal} · 已拒绝{' '}
+              {rejectedTotal}
+            </Typography.Text>
+            <Typography.Text type="secondary" className="text-13px">
+              统计含节点、关系边与页面提及
+              {mentionPending > 0
+                ? `（其中页面提及待审 ${mentionPending}）`
+                : ''}
+              。发布仅包含 accepted 项。
+            </Typography.Text>
+          </Space>
+        </div>
+      ) : null}
+
+      <VerifyDrawer
+        open={Boolean(verifyTarget)}
+        target={verifyTarget}
+        draft={draft}
+        systemId={system.id}
+        docs={docs}
+        onClose={() => setVerifyTarget(null)}
+      />
+
+      <Modal
+        title={
+          pendingUploadFile ? `上传 · ${pendingUploadFile.name}` : '上传文档'
+        }
+        open={Boolean(pendingUploadFile)}
+        onCancel={() => {
+          if (!busy) closeUploadModal();
+        }}
+        maskClosable={!busy}
+        footer={
+          <Space wrap>
+            <Button disabled={busy} onClick={closeUploadModal}>
+              取消
+            </Button>
+            <Button
+              disabled={busy}
+              onClick={() => void confirmUpload({ skipHint: true })}
+            >
+              跳过提示词并上传
+            </Button>
+            <Button
+              type="primary"
+              loading={busy}
+              onClick={() => void confirmUpload()}
+            >
+              确认上传
+            </Button>
+          </Space>
+        }
+      >
+        <Typography.Paragraph type="secondary" className="text-13px! mb-12px!">
+          选择文档类型；提示词可选，写入后在抽取 / 重处理时注入。
+        </Typography.Paragraph>
+        <div className="mb-12px">
+          <Typography.Text type="secondary" className="text-12px! block mb-4px">
+            上传为
+          </Typography.Text>
+          <Select<KnowledgeDocumentRole>
+            value={uploadModalRole}
+            disabled={busy}
+            className="w-full"
+            options={[
+              { value: 'requirement', label: '需求文档' },
+              { value: 'tech', label: '技术文档' },
+            ]}
+            onChange={setUploadModalRole}
+          />
+        </div>
+        <div>
+          <Typography.Text type="secondary" className="text-12px! block mb-4px">
+            抽取提示词（可选）
+          </Typography.Text>
+          <Input.TextArea
+            value={uploadModalHint}
+            disabled={busy}
+            rows={4}
+            placeholder="例如：忽略附录；模块名以「工作台」为准…"
+            onChange={(e) => setUploadModalHint(e.target.value)}
+          />
+        </div>
+      </Modal>
+
+      <Modal
+        title={
+          hintEditDoc ? `抽取提示词 · ${hintEditDoc.filename}` : '抽取提示词'
+        }
+        open={Boolean(hintEditDoc)}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={busy}
+        onOk={() => void saveHintEditor()}
+        onCancel={closeHintEditor}
+      >
+        <Typography.Paragraph type="secondary" className="text-13px!">
+          仅更新元数据，不会自动重新抽取；若需生效请对该文档「重处理」。
+        </Typography.Paragraph>
+        <Input.TextArea
+          value={hintEditValue}
+          rows={5}
+          placeholder="例如：忽略附录；模块名以「工作台」为准…"
+          onChange={(e) => setHintEditValue(e.target.value)}
+        />
+      </Modal>
     </div>
   );
 }
 
-function statusColor(status: string): string {
-  if (status === 'draft_ready') return 'success';
+function statusColor(status: string, hasError = false): string {
+  if (status === 'draft_ready') return hasError ? 'warning' : 'success';
   if (status === 'failed') return 'error';
   if (status === 'extracting' || status === 'parsing') return 'processing';
   return 'default';
 }
 
-function ReviewCard({
-  title,
-  empty,
-  items,
+function resolveNodeTitle(
+  ref: string,
+  map: Map<string, KnowledgeGraphFeatureNode>,
+): string {
+  const node = map.get(ref);
+  if (node?.title) return node.title;
+  return ref.replace(/^feat:/, '');
+}
+
+function FeatureReviewItem({
+  node,
   busy,
+  highlighted,
+  anomalyHints,
+  onVerify,
   onAccept,
   onReject,
 }: {
-  title: string;
-  empty: string;
-  items: Array<{ id: string; title: string; desc?: string; body?: string }>;
+  node: KnowledgeGraphFeatureNode;
   busy: boolean;
-  onAccept: (id: string) => void;
-  onReject: (id: string) => void;
+  highlighted?: boolean;
+  anomalyHints?: Array<string | null | undefined>;
+  onVerify: () => void;
+  onAccept: () => void;
+  onReject: () => void;
 }) {
+  const nodeKind = resolveNodeKind(node);
   return (
-    <Card type="inner" size="small" title={title}>
-      {items.length === 0 ? (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={empty} />
-      ) : (
-        <Space direction="vertical" className="w-full" size={12}>
-          {items.map((item) => (
-            <div
-              key={item.id}
-              className="flex justify-between gap-12px items-start pb-12px border-b border-line last:border-b-0 last:pb-0"
+    <ReviewItemShell
+      badge={NODE_KIND_LABEL[nodeKind]}
+      badgeColor={
+        nodeKind === 'module'
+          ? 'geekblue'
+          : nodeKind === 'page'
+            ? 'green'
+            : 'blue'
+      }
+      title={node.title}
+      meta={[
+        `${node.priority}`,
+        `标识 ${node.featureId}`,
+        `置信 ${node.confidence.toFixed(2)}`,
+        ...(anomalyHints ?? []),
+      ]}
+      body={node.summary}
+      evidence={node.evidence}
+      busy={busy}
+      nodeId={node.id}
+      highlighted={highlighted}
+      onVerify={onVerify}
+      onAccept={onAccept}
+      onReject={onReject}
+    />
+  );
+}
+
+function AutoSpotReviewItem({
+  node,
+  busy,
+  onVerify,
+  onReject,
+}: {
+  node: KnowledgeGraphFeatureNode;
+  busy: boolean;
+  onVerify: () => void;
+  onReject: () => void;
+}) {
+  const nodeKind = resolveNodeKind(node);
+  const ruleIds = node.autoReview?.ruleIds ?? [];
+  return (
+    <ReviewItemShell
+      badge={NODE_KIND_LABEL[nodeKind]}
+      badgeColor="gold"
+      title={node.title}
+      meta={[
+        `${node.priority}`,
+        `标识 ${node.featureId}`,
+        `置信 ${node.confidence.toFixed(2)}`,
+        '自动接受',
+      ]}
+      body={node.summary}
+      evidence={node.evidence}
+      ruleIds={ruleIds}
+      busy={busy}
+      nodeId={node.id}
+      readOnly
+      onVerify={onVerify}
+      onAccept={() => undefined}
+      onReject={onReject}
+      rejectLabel="退回拒绝"
+    />
+  );
+}
+
+function EdgeReviewItem({
+  edge,
+  resolve,
+  busy,
+  anomalyHints,
+  onVerify,
+  onAccept,
+  onReject,
+}: {
+  edge: KnowledgeGraphEdge;
+  resolve: Map<string, KnowledgeGraphFeatureNode>;
+  busy: boolean;
+  anomalyHints?: Array<string | null | undefined>;
+  onVerify: () => void;
+  onAccept: () => void;
+  onReject: () => void;
+}) {
+  const fromTitle = resolveNodeTitle(edge.from, resolve);
+  const toTitle = resolveNodeTitle(edge.to, resolve);
+  const rel = EDGE_REL_LABEL[edge.rel] ?? edge.rel;
+
+  return (
+    <ReviewItemShell
+      badge="关系"
+      badgeColor="cyan"
+      title={
+        <span className="inline-flex flex-wrap items-center gap-6px">
+          <span>{fromTitle}</span>
+          <Tag className="m-0!">{rel}</Tag>
+          <span>{toTitle}</span>
+        </span>
+      }
+      meta={[
+        `${edge.priority}`,
+        `置信 ${edge.confidence.toFixed(2)}`,
+        ...(anomalyHints ?? []),
+      ]}
+      evidence={edge.evidence}
+      busy={busy}
+      onVerify={onVerify}
+      onAccept={onAccept}
+      onReject={onReject}
+    />
+  );
+}
+
+function ReviewItemShell({
+  badge,
+  badgeColor,
+  title,
+  meta,
+  body,
+  evidence,
+  ruleIds,
+  busy,
+  nodeId,
+  highlighted,
+  readOnly,
+  rejectLabel,
+  onVerify,
+  onAccept,
+  onReject,
+}: {
+  badge: string;
+  badgeColor: string;
+  title: ReactNode;
+  meta?: Array<string | null | undefined>;
+  body?: string;
+  evidence?: KnowledgeEvidence[];
+  ruleIds?: string[];
+  busy: boolean;
+  nodeId?: string;
+  highlighted?: boolean;
+  readOnly?: boolean;
+  rejectLabel?: string;
+  onVerify?: () => void;
+  onAccept: () => void;
+  onReject: () => void;
+}) {
+  const metaBits = (meta ?? []).filter(Boolean) as string[];
+  const quotes = (evidence ?? [])
+    .map((e) => e.quote?.trim())
+    .filter(Boolean)
+    .slice(0, 2);
+
+  return (
+    <div
+      data-review-node-id={nodeId}
+      className={`rounded-8px border border-line bg-#fafbfc p-14px${highlighted ? ' review-card-highlight' : ''}`}
+    >
+      <div className="flex justify-between gap-12px items-start">
+        <div className="min-w-0 flex-1">
+          <div className="mb-6px flex flex-wrap items-center gap-8px">
+            <Tag color={badgeColor} className="m-0!">
+              {badge}
+            </Tag>
+            <Typography.Text strong className="text-15px!">
+              {title}
+            </Typography.Text>
+          </div>
+          {metaBits.length ? (
+            <Typography.Text type="secondary" className="text-12px!">
+              {metaBits.join(' · ')}
+            </Typography.Text>
+          ) : null}
+          {body ? (
+            <Typography.Paragraph className="mb-0! mt-8px! text-13px!">
+              {body}
+            </Typography.Paragraph>
+          ) : null}
+          {quotes.length ? (
+            <div className="mt-10px space-y-6px">
+              {quotes.map((q, i) => (
+                <blockquote
+                  key={`${i}-${q.slice(0, 24)}`}
+                  className="m-0 pl-10px border-l-3px border-#c5d2de text-12px text-#5a6b7d leading-20px"
+                >
+                  {q}
+                </blockquote>
+              ))}
+            </div>
+          ) : null}
+          {ruleIds?.length ? (
+            <div className="mt-10px">
+              <Typography.Text type="secondary" className="text-12px! mr-6px">
+                机检规则
+              </Typography.Text>
+              <Space wrap size={4}>
+                {ruleIds.map((id) => (
+                  <Tag key={id} className="m-0!">
+                    {id}
+                  </Tag>
+                ))}
+              </Space>
+            </div>
+          ) : null}
+        </div>
+        <Space className="shrink-0" wrap>
+          {onVerify ? (
+            <Button
+              size="small"
+              icon={<FileSearchOutlined />}
+              disabled={busy}
+              onClick={onVerify}
             >
-              <div className="min-w-0">
-                <Typography.Text strong>{item.title}</Typography.Text>
-                {item.desc ? (
-                  <div>
-                    <Typography.Text type="secondary" className="text-12px!">
-                      {item.desc}
-                    </Typography.Text>
-                  </div>
+              核验依据
+            </Button>
+          ) : null}
+          {readOnly ? null : (
+            <Button
+              size="small"
+              type="primary"
+              ghost
+              disabled={busy}
+              onClick={onAccept}
+            >
+              接受
+            </Button>
+          )}
+          <Button size="small" danger disabled={busy} onClick={onReject}>
+            {rejectLabel ?? '拒绝'}
+          </Button>
+        </Space>
+      </div>
+    </div>
+  );
+}
+
+const STEP_KIND_LABEL: Record<string, string> = {
+  entry: '入口',
+  prerequisite: '前置',
+  action: '目标',
+  related: '相关',
+  module: '模块',
+};
+
+const INTENT_LABEL: Record<string, { text: string; color: string }> = {
+  list: { text: '清单', color: 'cyan' },
+  operate: { text: '操作路径', color: 'blue' },
+};
+
+const REVIEW_STATUS_LABEL: Record<KnowledgeReviewStatus, string> = {
+  pending: '待审',
+  accepted: '已接受',
+  rejected: '已拒绝',
+};
+
+function PlanResultView({ result }: { result: KnowledgePlanResult }) {
+  const intentMeta = INTENT_LABEL[result.intent] ?? INTENT_LABEL.operate;
+  const actionTitle =
+    result.intent === 'list' ? '上下文' : STEP_KIND_LABEL.action;
+
+  return (
+    <div className="rounded-8px border border-line p-14px bg-white">
+      <Space wrap className="mb-8px">
+        <Tag color="gold">干跑 · 未操作宿主</Tag>
+        <Tag color={intentMeta.color}>意图：{intentMeta.text}</Tag>
+        {result.matched ? (
+          <>
+            <Tag color="blue">匹配：{result.matched.title}</Tag>
+            <Tag>{REVIEW_STATUS_LABEL[result.matched.reviewStatus]}</Tag>
+          </>
+        ) : (
+          <Tag>未匹配</Tag>
+        )}
+      </Space>
+
+      {result.warnings.length ? (
+        <Alert
+          className="mb-12px"
+          type="warning"
+          showIcon
+          message={result.warnings.join('；')}
+        />
+      ) : null}
+
+      {result.args.length ? (
+        <div className="mb-12px">
+          <Typography.Text type="secondary" className="text-12px!">
+            抽取参数
+          </Typography.Text>
+          <div className="mt-4px">
+            <Space wrap>
+              {result.args.map((a) => (
+                <Tag key={a.key} color="processing">
+                  {a.label} = {a.value}
+                </Tag>
+              ))}
+            </Space>
+          </div>
+        </div>
+      ) : null}
+
+      {result.steps.length ? (
+        <Steps
+          direction="vertical"
+          size="small"
+          current={result.steps.length}
+          items={result.steps.map((s) => ({
+            title: (
+              <Space wrap>
+                <span>
+                  {s.kind === 'action'
+                    ? actionTitle
+                    : (STEP_KIND_LABEL[s.kind] ?? s.kind)}{' '}
+                  · {s.title}
+                </span>
+                <Tag className="m-0!">
+                  {REVIEW_STATUS_LABEL[s.reviewStatus]}
+                </Tag>
+              </Space>
+            ),
+            description: (
+              <div>
+                {s.summary ? (
+                  <div className="text-12px text-#5a6b7d">{s.summary}</div>
                 ) : null}
-                {item.body ? (
-                  <Typography.Paragraph className="mb-0! mt-4px!">
-                    {item.body}
+                {s.note ? (
+                  <div className="text-12px text-#8a97a8">{s.note}</div>
+                ) : null}
+              </div>
+            ),
+          }))}
+        />
+      ) : (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="无规划步骤" />
+      )}
+
+      {result.pageMentions.length ? (
+        <div className="mt-12px">
+          <Typography.Text type="secondary" className="text-12px!">
+            {result.intent === 'list'
+              ? '相关路由提示（非正式模块清单）'
+              : '页面提及'}
+          </Typography.Text>
+          <ul className="mt-6px mb-0 pl-18px text-13px">
+            {result.pageMentions.map((m, i) => (
+              <li key={`${m.label}-${i}`}>
+                {m.label}
+                {m.hintedPath ? (
+                  <span className="text-#5a6b7d"> → {m.hintedPath}</span>
+                ) : null}{' '}
+                <Tag className="m-0!">
+                  {REVIEW_STATUS_LABEL[m.reviewStatus]}
+                </Tag>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {result.relatedEdges.length ? (
+        <div className="mt-12px">
+          <Typography.Text type="secondary" className="text-12px!">
+            相关关系
+          </Typography.Text>
+          <ul className="mt-6px mb-0 pl-18px text-13px">
+            {result.relatedEdges.map((e, i) => (
+              <li key={`${e.fromTitle}-${e.toTitle}-${i}`}>
+                {e.fromTitle} —{EDGE_REL_LABEL[e.rel]}→ {e.toTitle}{' '}
+                <Tag className="m-0!">
+                  {REVIEW_STATUS_LABEL[e.reviewStatus]}
+                </Tag>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function VerifyDrawer({
+  open,
+  target,
+  draft,
+  systemId,
+  docs,
+  onClose,
+}: {
+  open: boolean;
+  target: VerifyTarget | null;
+  draft: KnowledgeGraphDraft | null;
+  systemId: string;
+  docs: KnowledgeDocumentMeta[];
+  onClose: () => void;
+}) {
+  const [activeDocId, setActiveDocId] = useState<string | null>(null);
+  const [activeQuote, setActiveQuote] = useState<string | null>(null);
+  const [docDetail, setDocDetail] = useState<KnowledgeDocumentDetail | null>(
+    null,
+  );
+  const [docLoading, setDocLoading] = useState(false);
+  const [docError, setDocError] = useState<string | null>(null);
+
+  const relatedEdges =
+    draft && target
+      ? draft.graph.edges.filter(
+          (e) =>
+            target.focusNodeIds.includes(e.from) ||
+            target.focusNodeIds.includes(e.to),
+        )
+      : [];
+  const relatedMentions: KnowledgePageMention[] =
+    draft && target?.kind !== 'mention'
+      ? draft.pageMentions.filter((m) => {
+          const title = String(target?.title ?? '');
+          return (
+            m.label.includes(title) ||
+            title.includes(m.label) ||
+            relatedEdges.some((e) => {
+              const from =
+                draft.graph.nodes.find((n) => n.id === e.from)?.title ?? '';
+              const to =
+                draft.graph.nodes.find((n) => n.id === e.to)?.title ?? '';
+              return (
+                m.label.includes(from) ||
+                m.label.includes(to) ||
+                from.includes(m.label) ||
+                to.includes(m.label)
+              );
+            })
+          );
+        })
+      : [];
+
+  const quotes = (target?.evidence ?? [])
+    .map((e) => e.quote?.trim())
+    .filter(Boolean) as string[];
+
+  const docName = (id: string) =>
+    docs.find((d) => d.id === id)?.filename ?? id.slice(0, 8);
+
+  useEffect(() => {
+    if (!open || !target) {
+      setActiveDocId(null);
+      setActiveQuote(null);
+      setDocDetail(null);
+      setDocError(null);
+      return;
+    }
+    const firstQuote =
+      (target.evidence ?? [])
+        .map((e) => e.quote?.trim())
+        .find((q) => Boolean(q)) ?? null;
+    setActiveQuote(firstQuote);
+    setActiveDocId(target.sourceDocumentIds[0] ?? null);
+  }, [open, target]);
+
+  useEffect(() => {
+    if (!open || !activeDocId) {
+      setDocDetail(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      setDocLoading(true);
+      setDocError(null);
+      try {
+        const detail = await getKnowledgeDocument(systemId, activeDocId);
+        if (!cancelled) setDocDetail(detail);
+      } catch (err) {
+        if (!cancelled) {
+          setDocDetail(null);
+          setDocError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (!cancelled) setDocLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeDocId, systemId]);
+
+  const fileUrl =
+    activeDocId && systemId
+      ? knowledgeDocumentFileUrl(systemId, activeDocId)
+      : '';
+  const compareText =
+    (docDetail?.parsedText || docDetail?.sourceText || '').trim() || '';
+
+  const drawerWidth =
+    typeof window !== 'undefined'
+      ? Math.min(960, Math.floor(window.innerWidth * 0.92))
+      : 960;
+
+  return (
+    <Drawer
+      title="核验依据"
+      width={drawerWidth}
+      open={open}
+      onClose={onClose}
+      destroyOnHidden
+      classNames={{ body: 'verify-drawer-body' }}
+    >
+      {!target ? null : (
+        <div className="h-full flex flex-col md:flex-row min-h-0">
+          <div className="w-full md:w-360px shrink-0 border-b md:border-b-0 md:border-r border-line overflow-y-auto p-16px">
+            <Space direction="vertical" className="w-full" size={14}>
+              <div>
+                <Typography.Title level={5} className="mt-0! mb-6px!">
+                  {target.title}
+                </Typography.Title>
+                {target.summary ? (
+                  <Typography.Paragraph
+                    type="secondary"
+                    className="mb-0! text-13px!"
+                  >
+                    {target.summary}
                   </Typography.Paragraph>
                 ) : null}
               </div>
-              <Space>
+
+              <div>
+                <Typography.Text strong>原文摘录</Typography.Text>
+                {quotes.length ? (
+                  <div className="mt-8px space-y-8px">
+                    {quotes.map((q, i) => (
+                      <button
+                        key={`${i}-${q.slice(0, 20)}`}
+                        type="button"
+                        className={`block w-full text-left m-0 p-10px rounded-6px border text-13px leading-22px cursor-pointer ${
+                          activeQuote === q
+                            ? 'border-#1677ff bg-#e6f4ff'
+                            : 'border-line bg-#f7f9fb'
+                        }`}
+                        onClick={() => setActiveQuote(q)}
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <Empty
+                    className="mt-8px"
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    description="暂无摘录"
+                  />
+                )}
+              </div>
+
+              <div>
+                <Typography.Text strong>来源文档</Typography.Text>
+                <div className="mt-8px">
+                  {target.sourceDocumentIds.length ? (
+                    <Space wrap>
+                      {target.sourceDocumentIds.map((id) => (
+                        <Button
+                          key={id}
+                          size="small"
+                          type={activeDocId === id ? 'primary' : 'default'}
+                          icon={<EyeOutlined />}
+                          onClick={() => setActiveDocId(id)}
+                        >
+                          {docName(id)}
+                        </Button>
+                      ))}
+                    </Space>
+                  ) : (
+                    <Typography.Text type="secondary">
+                      无关联文档
+                    </Typography.Text>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <Typography.Text strong>上下游关系</Typography.Text>
+                {relatedEdges.length ? (
+                  <ul className="mt-8px mb-0 pl-18px text-13px">
+                    {relatedEdges.map((e) => {
+                      const from =
+                        draft?.graph.nodes.find((n) => n.id === e.from)
+                          ?.title ?? e.from;
+                      const to =
+                        draft?.graph.nodes.find((n) => n.id === e.to)?.title ??
+                        e.to;
+                      return (
+                        <li key={e.id} className="mb-6px">
+                          {from} —{EDGE_REL_LABEL[e.rel]}→ {to}{' '}
+                          <Tag className="m-0!">
+                            {REVIEW_STATUS_LABEL[e.reviewStatus]}
+                          </Tag>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <Typography.Paragraph
+                    type="secondary"
+                    className="mt-8px! mb-0!"
+                  >
+                    无关联关系
+                  </Typography.Paragraph>
+                )}
+              </div>
+
+              <div>
+                <Typography.Text strong>页面提及</Typography.Text>
+                {relatedMentions.length ? (
+                  <ul className="mt-8px mb-0 pl-18px text-13px">
+                    {relatedMentions.map((m) => (
+                      <li key={m.id} className="mb-6px">
+                        {m.label}
+                        {m.hintedPath ? (
+                          <Typography.Text type="secondary">
+                            {' '}
+                            · {m.hintedPath}
+                          </Typography.Text>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <Typography.Paragraph
+                    type="secondary"
+                    className="mt-8px! mb-0!"
+                  >
+                    无相关页面提及
+                  </Typography.Paragraph>
+                )}
+              </div>
+            </Space>
+          </div>
+
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-#fafbfc">
+            <div className="px-12px py-8px border-b border-line bg-white shrink-0 flex items-center justify-between gap-8px">
+              <Typography.Text strong className="text-13px">
+                {activeDocId ? docName(activeDocId) : '选择左侧来源文档对照'}
+              </Typography.Text>
+              {activeDocId ? (
                 <Button
+                  type="link"
                   size="small"
-                  type="primary"
-                  ghost
-                  disabled={busy}
-                  onClick={() => onAccept(item.id)}
+                  className="px-0!"
+                  href={fileUrl}
+                  target="_blank"
+                  rel="noreferrer"
                 >
-                  接受
+                  打开原文件
                 </Button>
-                <Button
-                  size="small"
-                  danger
-                  disabled={busy}
-                  onClick={() => onReject(item.id)}
-                >
-                  拒绝
-                </Button>
-              </Space>
+              ) : null}
             </div>
-          ))}
-        </Space>
+
+            {activeQuote && docDetail?.previewKind === 'pdf' ? (
+              <div className="px-12px py-8px border-b border-line bg-#fffbe6 text-13px leading-20px shrink-0">
+                <Typography.Text type="secondary">摘录：</Typography.Text>
+                {activeQuote}
+              </div>
+            ) : null}
+
+            <div className="flex-1 min-h-0 overflow-auto p-12px">
+              {!activeDocId ? (
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description="暂无来源文档可对照"
+                />
+              ) : (
+                <Spin spinning={docLoading}>
+                  {docError ? (
+                    <Alert type="error" showIcon message={docError} />
+                  ) : null}
+                  {!docLoading && docDetail?.previewKind === 'pdf' ? (
+                    <iframe
+                      title="verify-pdf"
+                      src={fileUrl}
+                      className="w-full border-0 rounded-6px bg-white"
+                      style={{ height: 'min(70vh, 640px)' }}
+                    />
+                  ) : null}
+                  {!docLoading &&
+                  docDetail &&
+                  docDetail.previewKind !== 'pdf' ? (
+                    compareText ? (
+                      <HighlightedText text={compareText} quote={activeQuote} />
+                    ) : (
+                      <Empty description="尚无解析文本，可打开原文件查看">
+                        <Button href={fileUrl} target="_blank" rel="noreferrer">
+                          下载原文件
+                        </Button>
+                      </Empty>
+                    )
+                  ) : null}
+                </Spin>
+              )}
+            </div>
+          </div>
+        </div>
       )}
-    </Card>
+    </Drawer>
   );
 }

@@ -1,6 +1,9 @@
 /** 来源适配器种类；一期仅实现 product_doc */
 export type KnowledgeSourceKind = 'product_doc' | 'openapi' | 'code';
 
+/** 文档在 IA 抽取中的角色 */
+export type KnowledgeDocumentRole = 'requirement' | 'tech';
+
 export type KnowledgeReviewStatus = 'pending' | 'accepted' | 'rejected';
 
 /** 审阅优先级：P0 冲突 → P3 高置信可批量通过 */
@@ -41,11 +44,32 @@ export interface KnowledgeDocumentMeta {
   error?: string;
   uploadedAt: string;
   updatedAt: string;
+  /** 缺省视为 requirement，兼容旧数据 */
+  documentRole?: KnowledgeDocumentRole;
+  /** 可选抽取附加说明；空/缺省表示无 */
+  extractHint?: string;
 }
 
-export interface KnowledgeGraphFeatureNode {
+export type KnowledgeNodeKind = 'module' | 'page' | 'feature';
+
+export interface KnowledgeRouteHint {
+  hintedPath: string;
+  verified: false;
+  sourceDocumentIds?: string[];
+  quote?: string;
+}
+
+export interface KnowledgeAutoReviewMeta {
+  autoAccepted: boolean;
+  /** 机检规则 id，如 quote_ok|role_ok|confidence_ok|kind_ok */
+  ruleIds: string[];
+  reviewedAt: string;
+}
+
+export interface KnowledgeGraphNode {
   id: string;
-  kind: 'feature';
+  kind: KnowledgeNodeKind;
+  /** 稳定业务键；module/page/feature 均用同一套 slug 生成 */
   featureId: string;
   title: string;
   summary?: string;
@@ -54,9 +78,19 @@ export interface KnowledgeGraphFeatureNode {
   reviewStatus: KnowledgeReviewStatus;
   evidence?: KnowledgeEvidence[];
   sourceDocumentIds: string[];
+  /** 仅 page 使用；一期全部 verified:false */
+  routes?: KnowledgeRouteHint[];
+  autoReview?: KnowledgeAutoReviewMeta;
 }
 
-/** 弱页面/入口提及；未对齐真实路由前 verified=false */
+/** @deprecated 使用 KnowledgeGraphNode；保留别名减少 churn */
+export type KnowledgeGraphFeatureNode = KnowledgeGraphNode;
+
+/**
+ * 弱页面/入口提及；未对齐真实路由前 verified=false
+ *
+ * @deprecated 目标态路由挂在 page.routes；新抽取不应再写入；过渡期 Draft/Package 可为空数组
+ */
 export interface KnowledgePageMention {
   id: string;
   label: string;
@@ -82,7 +116,7 @@ export interface KnowledgeGraphEdge {
 }
 
 export interface KnowledgeFeatureGraph {
-  nodes: KnowledgeGraphFeatureNode[];
+  nodes: KnowledgeGraphNode[];
   edges: KnowledgeGraphEdge[];
 }
 
@@ -111,6 +145,69 @@ export interface KnowledgeGraphDraft {
   pageMentions: KnowledgePageMention[];
   /** 草稿可引用的 chunk（通常为平台下全部已解析块） */
   chunkIds: string[];
+}
+
+/** 试规划请求：基于 Draft 干跑，不操作宿主 */
+export interface KnowledgePlanRequest {
+  message: string;
+}
+
+export type KnowledgePlanIntent = 'list' | 'operate';
+
+export type KnowledgePlanStepKind =
+  | 'entry'
+  | 'prerequisite'
+  | 'action'
+  | 'related'
+  /** list 意图：匹配节点出边 contains 的子模块 */
+  | 'module';
+
+export interface KnowledgePlanStep {
+  order: number;
+  kind: KnowledgePlanStepKind;
+  featureId: string;
+  title: string;
+  summary?: string;
+  /** 本步对应节点的审阅状态（来自草稿） */
+  reviewStatus: KnowledgeReviewStatus;
+  note?: string;
+}
+
+export interface KnowledgePlanArg {
+  key: string;
+  label: string;
+  value: string;
+}
+
+/** 试规划结果 */
+export interface KnowledgePlanResult {
+  platformId: string;
+  message: string;
+  /** 问句分流：清单 vs 操作路径；未能匹配时仍给出推断意图 */
+  intent: KnowledgePlanIntent;
+  matched: {
+    featureId: string;
+    title: string;
+    summary?: string;
+    reviewStatus: KnowledgeReviewStatus;
+    confidence: number;
+  } | null;
+  args: KnowledgePlanArg[];
+  steps: KnowledgePlanStep[];
+  relatedEdges: Array<{
+    fromTitle: string;
+    toTitle: string;
+    rel: KnowledgeFeatureEdgeRel;
+    reviewStatus: KnowledgeReviewStatus;
+  }>;
+  pageMentions: Array<{
+    label: string;
+    hintedPath?: string;
+    reviewStatus: KnowledgeReviewStatus;
+  }>;
+  warnings: string[];
+  /** 明确声明：本结果仅为规划，未执行页面操作 */
+  dryRun: true;
 }
 
 /** 未来 Runtime 只读投影（本期定义、不调用） */

@@ -5,7 +5,7 @@ import { SYSTEM_NAV_GROUPS, systemPath } from '../navigation';
 
 export function SystemOverviewPage({ system }: { system: ConnectedSystem }) {
   return (
-    <div className="w-full">
+    <div className="page-scroll w-full">
       <div className="mb-20px">
         <Typography.Title level={3} className="mb-8px!">
           {system.name}

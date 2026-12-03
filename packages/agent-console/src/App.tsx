@@ -9,27 +9,70 @@ import {
 import { SystemsPage } from './pages/SystemsPage';
 import { SystemOverviewPage } from './pages/SystemOverviewPage';
 import { RequirementsPage } from './pages/RequirementsPage';
+import { DocumentPreviewPage } from './pages/DocumentPreviewPage';
 import { CodePage } from './pages/CodePage';
-import { RelationsPage } from './pages/RelationsPage';
 import { GraphPage } from './pages/GraphPage';
 import { ManifestPage } from './pages/ManifestPage';
+import { AdvancedPage } from './pages/AdvancedPage';
+
+function NotFoundSystem({ systemId }: { systemId: string }) {
+  return (
+    <Shell activeSystem={null} section={null}>
+      <div className="w-full">
+        <h1 className="text-24px font-600 m-0 mb-8px">未找到系统</h1>
+        <p className="text-muted">
+          没有 id 为 <code>{systemId}</code> 的对接系统。
+        </p>
+        <Link to={systemsPath()}>返回系统列表</Link>
+      </div>
+    </Shell>
+  );
+}
+
+function DocumentPreviewRoute() {
+  const { systemId = '' } = useParams();
+  const { getSystem, loading } = useSystemContext();
+  const system = getSystem(systemId);
+
+  if (loading && !system) {
+    return (
+      <Shell activeSystem={null} section="requirements">
+        <div className="p-24px text-muted">加载中…</div>
+      </Shell>
+    );
+  }
+
+  if (!system) return <NotFoundSystem systemId={systemId} />;
+
+  return (
+    <Shell activeSystem={system} section="requirements">
+      <DocumentPreviewPage />
+    </Shell>
+  );
+}
 
 function SystemSectionPage() {
   const { systemId = '', section = 'overview' } = useParams();
-  const { getSystem } = useSystemContext();
+  const { getSystem, loading } = useSystemContext();
   const system = getSystem(systemId);
 
-  if (!system) {
+  if (loading && !system) {
     return (
       <Shell activeSystem={null} section={null}>
-        <div className="w-full">
-          <h1 className="text-24px font-600 m-0 mb-8px">未找到系统</h1>
-          <p className="text-muted">
-            没有 id 为 <code>{systemId}</code> 的对接系统。
-          </p>
-          <Link to={systemsPath()}>返回系统列表</Link>
-        </div>
+        <div className="p-24px text-muted">加载中…</div>
       </Shell>
+    );
+  }
+
+  if (!system) return <NotFoundSystem systemId={systemId} />;
+
+  // 旧「关系」书签 → 图谱（须在 isSystemSection 之前拦截）
+  if (section === 'relations') {
+    return (
+      <Navigate
+        to={`/systems/${encodeURIComponent(systemId)}/graph`}
+        replace
+      />
     );
   }
 
@@ -50,14 +93,14 @@ function SystemSectionPage() {
     case 'code':
       page = <CodePage system={system} />;
       break;
-    case 'relations':
-      page = <RelationsPage system={system} />;
-      break;
     case 'graph':
       page = <GraphPage system={system} />;
       break;
     case 'manifest':
       page = <ManifestPage system={system} />;
+      break;
+    case 'advanced':
+      page = <AdvancedPage system={system} />;
       break;
   }
 
@@ -84,6 +127,10 @@ function ConsoleRoutes() {
       <Route
         path="/systems/:systemId"
         element={<Navigate to="overview" replace />}
+      />
+      <Route
+        path="/systems/:systemId/requirements/documents/:documentId"
+        element={<DocumentPreviewRoute />}
       />
       <Route path="/systems/:systemId/:section" element={<SystemSectionPage />} />
       <Route path="*" element={<Navigate to="/" replace />} />

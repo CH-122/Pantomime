@@ -196,7 +196,7 @@ export function ManifestPage({ system }: ManifestPageProps) {
     mode === 'published' ? publishedFeatures : selected?.features ?? [];
 
   return (
-    <div className="manifest-page">
+    <div className="manifest-page page-scroll">
       <header className="page-header manifest-header">
         <div>
           <h1>

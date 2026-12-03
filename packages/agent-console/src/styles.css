@@ -17,14 +17,60 @@ body {
   margin: 0;
 }
 
-/* Ant Layout：全宽 + 顶栏不被默认 line-height 裁切 */
+/* Ant Layout：视口内滚动；侧栏固定，主区默认由页面自己决定滚不滚 */
 .ant-layout-content {
   width: 100%;
+}
+
+.console-main > .page-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.console-main > .page-fill {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.page-fill .ant-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.page-fill .ant-card .ant-card-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Ant Splitter：在 page-fill 内占满剩余高度，面板内部再各自滚动 */
+.page-fill .ant-splitter {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto !important;
+}
+
+.page-fill .ant-splitter-panel {
+  min-height: 0;
+  overflow: hidden;
 }
 
 .ant-layout-header {
   line-height: normal !important;
   overflow: visible !important;
+}
+
+.console-sider.ant-layout-sider {
+  flex: 0 0 auto !important;
+  max-height: 100%;
+}
+
+.console-sider .ant-layout-sider-children {
+  height: 100%;
+  overflow-y: auto;
 }
 
 /* 卡片描述不被裁切 */
@@ -221,4 +267,144 @@ body {
 .page-header p {
   margin: 8px 0 0;
   color: #5a6b7d;
+}
+
+/* ---------- Markdown 预览 ---------- */
+
+.md-preview {
+  padding: 16px 20px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #152033;
+  word-break: break-word;
+}
+
+.md-preview > *:first-child {
+  margin-top: 0;
+}
+
+.md-preview h1,
+.md-preview h2,
+.md-preview h3,
+.md-preview h4 {
+  margin: 1.2em 0 0.5em;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.md-preview h1 {
+  font-size: 22px;
+}
+
+.md-preview h2 {
+  font-size: 18px;
+}
+
+.md-preview h3 {
+  font-size: 16px;
+}
+
+.md-preview p {
+  margin: 0.6em 0;
+}
+
+.md-preview ul,
+.md-preview ol {
+  margin: 0.6em 0;
+  padding-left: 1.4em;
+}
+
+.md-preview li {
+  margin: 0.25em 0;
+}
+
+.md-preview img {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 12px 0;
+  border-radius: 6px;
+  border: 1px solid #e8edf3;
+  background: #f7f9fb;
+}
+
+.md-preview a {
+  color: #1677ff;
+  word-break: break-all;
+}
+
+.md-preview code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.92em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f3f5f8;
+}
+
+.md-preview pre {
+  overflow: auto;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f3f5f8;
+  font-size: 13px;
+}
+
+.md-preview pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.md-preview blockquote {
+  margin: 0.8em 0;
+  padding: 4px 12px;
+  border-left: 3px solid #c5d2de;
+  color: #5a6b7d;
+}
+
+.md-preview table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 12px 0;
+  font-size: 13px;
+}
+
+.md-preview th,
+.md-preview td {
+  border: 1px solid #e0e6ed;
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.md-preview th {
+  background: #f7f9fb;
+}
+
+.review-card-highlight {
+  outline: 2px solid #1677ff;
+  outline-offset: 2px;
+  border-radius: 8px;
+  transition: outline-color 0.3s ease;
+}
+
+.docs-upload-drop.ant-upload-wrapper .ant-upload-drag {
+  padding: 36px 16px;
+  background: #f7fafc;
+  border-color: #c5d4e8;
+}
+
+.docs-upload-drop.ant-upload-wrapper .ant-upload-drag:hover {
+  border-color: #1677ff;
+}
+
+.verify-quote-mark {
+  background: #ffe58f;
+  color: inherit;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+
+.verify-drawer-body.ant-drawer-body {
+  padding: 0 !important;
+  height: calc(100% - 55px);
+  overflow: hidden;
 }

@@ -1,7 +1,9 @@
 import type {
   KnowledgeDocumentMeta,
+  KnowledgeDocumentRole,
   KnowledgeGraphDraft,
   KnowledgeGraphEdge,
+  KnowledgePlanResult,
   KnowledgePriority,
   KnowledgeReviewStatus,
   PlatformKnowledgePackage,
@@ -61,20 +63,54 @@ export function listKnowledgeDocuments(platformId: string) {
   return request<KnowledgeDocumentMeta[]>('GET', `${base(platformId)}/documents`);
 }
 
+export interface KnowledgeDocumentDetail extends KnowledgeDocumentMeta {
+  parsedText?: string;
+  /** 预览面板用：与 meta.sourceKind（知识来源）不同 */
+  previewKind: 'text' | 'pdf' | 'binary';
+  sourceText?: string;
+}
+
 export function getKnowledgeDocument(platformId: string, documentId: string) {
-  return request<KnowledgeDocumentMeta & { parsedText?: string }>(
+  return request<KnowledgeDocumentDetail>(
     'GET',
     `${base(platformId)}/documents/${documentId}`,
   );
 }
 
-export function uploadKnowledgeDocument(platformId: string, file: File) {
+export function knowledgeDocumentFileUrl(
+  platformId: string,
+  documentId: string,
+) {
+  return `${base(platformId)}/documents/${documentId}/file`;
+}
+
+export function uploadKnowledgeDocument(
+  platformId: string,
+  file: File,
+  documentRole: KnowledgeDocumentRole = 'requirement',
+  extractHint?: string,
+) {
   const form = new FormData();
   form.append('file', file);
+  form.append('documentRole', documentRole);
+  const hint = extractHint?.trim();
+  if (hint) form.append('extractHint', hint);
   return request<KnowledgeDocumentMeta>(
     'POST',
     `${base(platformId)}/documents`,
     form,
+  );
+}
+
+export function patchKnowledgeDocument(
+  platformId: string,
+  documentId: string,
+  patch: { documentRole?: KnowledgeDocumentRole; extractHint?: string | null },
+) {
+  return request<KnowledgeDocumentMeta>(
+    'PATCH',
+    `${base(platformId)}/documents/${documentId}`,
+    patch,
   );
 }
 
@@ -105,6 +141,39 @@ export function getKnowledgeDraft(platformId: string) {
   );
 }
 
+export function consolidateKnowledgeDraft(platformId: string) {
+  return request<KnowledgeGraphDraft>(
+    'POST',
+    `${base(platformId)}/draft/consolidate`,
+  );
+}
+
+export function sanitizeKnowledgeDraft(platformId: string) {
+  return request<KnowledgeGraphDraft | null>(
+    'POST',
+    `${base(platformId)}/draft/sanitize`,
+  );
+}
+
+/** 保留 keepNodeId，把 absorbNodeIds 并进去并重映射关系 */
+export function mergeKnowledgeNodes(
+  platformId: string,
+  keepNodeId: string,
+  absorbNodeIds: string[],
+) {
+  return request<KnowledgeGraphDraft>(
+    'POST',
+    `${base(platformId)}/draft/merge-nodes`,
+    { keepNodeId, absorbNodeIds },
+  );
+}
+
+export function planKnowledge(platformId: string, message: string) {
+  return request<KnowledgePlanResult>('POST', `${base(platformId)}/plan`, {
+    message,
+  });
+}
+
 export function reviewKnowledgeItems(
   platformId: string,
   updates: Array<{
@@ -131,6 +200,20 @@ export function batchReviewKnowledge(
     'POST',
     `${base(platformId)}/review/batch`,
     { priority, reviewStatus, includeMentions },
+  );
+}
+
+export function agentReviewKnowledge(platformId: string) {
+  return request<KnowledgeGraphDraft>(
+    'POST',
+    `${base(platformId)}/draft/agent-review`,
+  );
+}
+
+export function trustNonP0Knowledge(platformId: string) {
+  return request<KnowledgeGraphDraft>(
+    'POST',
+    `${base(platformId)}/draft/trust-non-p0`,
   );
 }
 

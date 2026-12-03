@@ -5,7 +5,10 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
-import type { KnowledgeDocumentMeta } from '@pantomime/agent-protocol';
+import type {
+  KnowledgeDocumentMeta,
+  KnowledgeDocumentRole,
+} from '@pantomime/agent-protocol';
 
 @Entity({ name: 'knowledge_documents' })
 @Index(['platformId'])
@@ -30,6 +33,12 @@ export class KnowledgeDocumentEntity {
 
   @Column({ type: 'varchar', length: 32, default: 'product_doc' })
   sourceKind!: KnowledgeDocumentMeta['sourceKind'];
+
+  @Column({ type: 'varchar', length: 16, default: 'requirement' })
+  documentRole!: KnowledgeDocumentRole;
+
+  @Column({ type: 'text', nullable: true })
+  extractHint!: string | null;
 
   @Column({ type: 'varchar', length: 32, default: 'pending' })
   parseStatus!: KnowledgeDocumentMeta['parseStatus'];

@@ -6,6 +6,15 @@
 
 1. **严禁私自提交代码。** 未经用户在当前对话中**明确要求**（如「提交」「commit」「git commit」），禁止执行 `git commit`、`git push`，也禁止 `git add` 后自行提交。任务做完只改文件、说明变更即可；是否入库由用户决定。
 2. 不要主动改 git config、force push、amend 已推送提交，除非用户明确要求。
+3. **新增 / 变更功能必须先评估，再动手。** 用户提出新功能、改行为、扩范围时，**禁止**直接写代码或改 schema。先对照现有架构、`docs/superpowers/specs/`、本文件约束做需求评估，等用户确认方向后再进入设计 / 实现。
+
+   评估输出至少包含：
+   - **好的点**：目标是否清晰、边界是否合理、与现有能力/终局是否契合
+   - **不合理 / 风险点**：范围过大、与 MVP 或架构约束冲突、协议/运行时耦合不当、运维或复杂度成本等
+   - **建议**：推荐做法 + 必要时 1～2 个备选（含取舍）；可建议一期 / 二期拆分
+   - **待确认问题**：关键歧义问清后再实现
+
+   用户明确说「按这个做 / 开始实现 / 不用再评估」后，才可进入实现；较大行为变更仍应先补/更新 `docs/superpowers/specs/`。
 
 ## 项目是什么
 
@@ -84,7 +93,14 @@ Pantomime/
    Checkpoint 与对话摘要缓存只走 Redis（`packages/agent-server/src/kv/`）。无进程内 Map 回退。
 
 6. **MVP 不做**  
-   RAG、知识图谱、为 Server 再引入 Fastify/Hono、治理台/Widget 用 Vue（宿主可为 Vue，只挂 React 根）。
+   向量 RAG、为 Server 再引入 Fastify/Hono、治理台/Widget 用 Vue（宿主可为 Vue，只挂 React 根）。  
+   Console 侧**平台知识库 / IA 图谱**已在做（非 Runtime 知识图谱引擎）；**禁止**做成扁平「能力词云」。
+
+7. **知识图谱方向（勿走偏）**  
+   目标本体已锁定：**Platform → Module → Page → Feature**，模块间关系 + Page 路由（先弱 `hintedPath`，后 verified grounding）。  
+   校验/分支规则、控件、基建 **不成节点**（写入所属节点 summary/evidence）。  
+   大系统禁止「逐 Feature 人肉全量审」；自动审须可回源（quote + 文档）。  
+   权威说明：`docs/superpowers/specs/2026-12-02-knowledge-ia-graph-direction.md`（纠偏 `2026-12-02-platform-knowledge-design.md`）。
 
 ## 运行时决策（节选）
 
@@ -115,6 +131,7 @@ Pantomime/
 | 扫描 / 执行 / 悬浮球交互 | `libs/agent-sdk` |
 | Chat 编排、LLM、enrich 启发式 | `packages/agent-server/src/{runtime,llm}` |
 | 草稿/发布 Manifest | `packages/agent-server/src/governance` + console Manifest 页 |
+| 平台知识库 / IA 图谱 | 先读 `docs/superpowers/specs/2026-12-02-knowledge-ia-graph-direction.md`；协议 `knowledge.ts` → `packages/agent-server/src/knowledge/` + console 文档/图谱页 |
 | 表结构 | `db/init/*.sql`（并同步 Entity） |
 | 行为设计说明 | `docs/superpowers/specs/`（大改先补/更新 spec） |
 
@@ -128,6 +145,7 @@ Pantomime/
 
 ## 完成前自检
 
+- [ ] 新增/变更功能已先做需求评估并得到用户确认（非纯修 bug / 非用户已授权直接实现）
 - [ ] 涉及协议时已按顺序构建
 - [ ] 相关包 `build` / `typecheck` 通过
 - [ ] 触及 Chat/发布路径时跑过对应 smoke

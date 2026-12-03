@@ -15,7 +15,7 @@ export function PlaceholderPage({
   agentRole,
 }: PlaceholderPageProps) {
   return (
-    <div className="w-full">
+    <div className="page-scroll w-full">
       <Typography.Title level={3} className="mb-8px!">
         {title} <Tag>{system.name}</Tag>
       </Typography.Title>

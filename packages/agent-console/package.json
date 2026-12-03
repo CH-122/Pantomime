@@ -10,12 +10,16 @@
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.4",
+    "@antv/g6": "^5.1.1",
     "@pantomime/agent-protocol": "workspace:*",
-    "@xyflow/react": "^13.0.3",
     "antd": "^6.7.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-router-dom": "^7.18.7"
+    "react-markdown": "^10.1.0",
+    "react-router-dom": "^7.18.7",
+    "rehype-raw": "^7.0.0",
+    "rehype-sanitize": "^6.0.0",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@types/react": "^19.0.10",

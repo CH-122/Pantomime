@@ -1,23 +1,46 @@
-import { useEffect, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Alert,
+  Button,
   Card,
   Checkbox,
   Empty,
+  Menu,
   Segmented,
   Space,
+  Spin,
   Tag,
   Typography,
 } from 'antd';
+import type { MenuProps } from 'antd';
 import {
-  Background,
-  Controls,
-  MiniMap,
-  ReactFlow,
-  type Edge,
-  type Node,
-} from '@xyflow/react';
-import '@xyflow/react/dist/style.css';
+  AimOutlined,
+  ApartmentOutlined,
+  AuditOutlined,
+  CheckOutlined,
+  BorderOutlined,
+  CompressOutlined,
+  ExpandAltOutlined,
+  NodeCollapseOutlined,
+  NodeExpandOutlined,
+  ReloadOutlined,
+  RollbackOutlined,
+} from '@ant-design/icons';
+import {
+  Graph,
+  NodeEvent,
+  type GraphData,
+  type IElementEvent,
+  type NodeData,
+} from '@antv/g6';
 import type {
   KnowledgeGraphDraft,
   PlatformKnowledgePackage,
@@ -27,19 +50,63 @@ import {
   getKnowledgeDraft,
   getPublishedKnowledge,
 } from '../knowledgeApi';
+import {
+  REL_COLOR,
+  REL_LABEL,
+  allowedIds,
+  buildSource,
+  deriveScene,
+  initialViewState,
+  isPageId,
+  reduceGraphView,
+  resolveNodeKind,
+  resolveTitle,
+  reviewLabel,
+  type GraphCommand,
+  type GraphSource,
+  type GraphViewState,
+  type LayerVisibility,
+  type SceneNode,
+} from './graph/graph-view-model';
+
+const CLICK_DELAY_MS = 220;
 
 export function GraphPage({ system }: { system: ConnectedSystem }) {
-  const [mode, setMode] = useState<'draft' | 'published'>('draft');
-  const [showMentions, setShowMentions] = useState(false);
+  const navigate = useNavigate();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const graphRef = useRef<Graph | null>(null);
+  const clickTimerRef = useRef<number | null>(null);
+  const menuPanelRef = useRef<HTMLDivElement | null>(null);
+  const menuCloseGuardUntilRef = useRef(0);
+  const resizeTimerRef = useRef<number | null>(null);
+  const appliedStructureRef = useRef<string | null>(null);
+  const structureKeyRef = useRef('');
+
   const [draft, setDraft] = useState<KnowledgeGraphDraft | null>(null);
   const [published, setPublished] = useState<PlatformKnowledgePackage | null>(
     null,
   );
+  const [dataReady, setDataReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [view, setView] = useState<GraphViewState>(initialViewState);
+
+  const handlersRef = useRef({
+    onSelect: (_id: string) => {},
+    onExpand: (_id: string) => {},
+    onContextMenu: (_id: string, _x: number, _y: number) => {},
+    onClear: () => {},
+  });
+
+  useEffect(() => {
+    return () => {
+      if (clickTimerRef.current != null) window.clearTimeout(clickTimerRef.current);
+      if (resizeTimerRef.current != null) window.clearTimeout(resizeTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
+    setDataReady(false);
     (async () => {
       try {
         const [d, p] = await Promise.all([
@@ -53,6 +120,8 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : String(err));
         }
+      } finally {
+        if (!cancelled) setDataReady(true);
       }
     })();
     return () => {
@@ -60,116 +129,773 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
     };
   }, [system.id]);
 
-  const graph = mode === 'draft' ? draft?.graph : published?.graph;
-  const mentions =
-    mode === 'draft' ? draft?.pageMentions : published?.pageMentions;
-
-  const { nodes, edges } = useMemo(() => {
-    if (!graph) return { nodes: [] as Node[], edges: [] as Edge[] };
-
-    const featureNodes = graph.nodes.filter((n) =>
-      mode === 'published' ? true : n.reviewStatus !== 'rejected',
+  const source = useMemo((): GraphSource | null => {
+    const graph =
+      view.policy.mode === 'draft' ? draft?.graph : published?.graph;
+    const mentions =
+      view.policy.mode === 'draft'
+        ? draft?.pageMentions
+        : published?.pageMentions;
+    if (!graph) return null;
+    return buildSource(
+      graph.nodes,
+      mentions ?? [],
+      graph.edges,
+      view.policy.mode,
     );
+  }, [view.policy.mode, draft, published]);
 
-    const laid: Node[] = featureNodes.map((n, i) => {
-      const col = i % 5;
-      const row = Math.floor(i / 5);
+  const sourceKey = useMemo(() => {
+    if (!source) return '';
+    return `${view.policy.mode}|${source.features.length}|${source.edges.length}|${source.seedModuleIds.join(',')}`;
+  }, [source, view.policy.mode]);
+
+  const sourceKeyRef = useRef('');
+  useEffect(() => {
+    if (!source || sourceKeyRef.current === sourceKey) return;
+    sourceKeyRef.current = sourceKey;
+    setView((prev) =>
+      reduceGraphView(prev, { type: 'HydrateReveal', source }, source),
+    );
+  }, [source, sourceKey]);
+
+  const dispatch = useCallback(
+    (cmd: GraphCommand) => {
+      if (!source && cmd.type !== 'SetMode') return;
+      setView((prev) => {
+        if (cmd.type === 'Jump' && source) {
+          const allowed = allowedIds(source, prev.policy);
+          if (allowed && !allowed.has(cmd.id)) {
+            const node = source.featureById.get(cmd.id);
+            const kind = node ? resolveNodeKind(node) : null;
+            const canFocus =
+              kind === 'module' ||
+              kind === 'page' ||
+              isPageId(cmd.id) ||
+              source.mentions.some((m) => m.id === cmd.id);
+            if (!canFocus) {
+              setError('目标在当前聚焦范围外，请先取消聚焦');
+              return {
+                ...prev,
+                selection: { ...prev.selection, menu: null },
+              };
+            }
+          }
+        }
+        const src = source ?? buildEmptySource();
+        return reduceGraphView(prev, cmd, src);
+      });
+    },
+    [source],
+  );
+
+  const scene = useMemo(() => {
+    if (!source) {
       return {
-        id: n.id,
-        position: { x: col * 240, y: row * 120 },
-        data: {
-          label: `${n.title}\n[${n.priority}/${n.reviewStatus}]`,
-        },
-        style: {
-          border:
-            n.reviewStatus === 'pending'
-              ? '1px dashed #c47b2c'
-              : '1px solid #2f5f9f',
-          borderRadius: 8,
-          padding: 8,
-          fontSize: 12,
-          width: 200,
-          background: n.priority === 'P0' ? '#fff4e8' : '#f7fafc',
-          whiteSpace: 'pre-wrap' as const,
-        },
+        nodes: [] as ReturnType<typeof deriveScene>['nodes'],
+        edges: [] as ReturnType<typeof deriveScene>['edges'],
+        upstreamIds: new Set<string>(),
+        downstreamIds: new Set<string>(),
       };
+    }
+    return deriveScene(
+      source,
+      view.policy,
+      view.reveal,
+      view.selection,
+    );
+  }, [source, view]);
+
+  const g6Data = useMemo((): GraphData => {
+    return {
+      nodes: scene.nodes.map((n) => ({
+        id: n.id,
+        cluster: n.cluster,
+        data: { ...n } as Record<string, unknown>,
+      })),
+      edges: scene.edges.map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        data: { rel: e.rel, touchesHighlight: e.touchesHighlight },
+        style: {
+          stroke: REL_COLOR[e.rel],
+          lineWidth: e.lineWidth,
+          opacity: e.opacity,
+          endArrow: true,
+          labelText: e.showLabel ? REL_LABEL[e.rel] : '',
+          labelFill: REL_COLOR[e.rel],
+          labelFontSize: 10,
+          labelBackground: true,
+          labelBackgroundFill: '#fff',
+          labelBackgroundOpacity: 0.92,
+          labelPadding: [1, 3],
+        },
+      })),
+    };
+  }, [scene]);
+
+  const structureKey = useMemo(
+    () => scene.nodes.map((n) => n.id).sort().join('|'),
+    [scene.nodes],
+  );
+  structureKeyRef.current = structureKey;
+
+  const g6DataRef = useRef(g6Data);
+  g6DataRef.current = g6Data;
+
+  const menuOpenRef = useRef(false);
+  menuOpenRef.current = Boolean(view.selection.menu);
+  handlersRef.current = {
+    onSelect: (id) => dispatch({ type: 'Select', id }),
+    onExpand: (id) => dispatch({ type: 'Expand', id }),
+    onContextMenu: (id, x, y) => {
+      menuCloseGuardUntilRef.current = Date.now() + 450;
+      dispatch({ type: 'OpenMenu', id, x, y });
+    },
+    onClear: () => {
+      if (Date.now() < menuCloseGuardUntilRef.current) return;
+      if (menuOpenRef.current) {
+        dispatch({ type: 'CloseMenu' });
+        return;
+      }
+      dispatch({ type: 'Select', id: null });
+    },
+  };
+
+  useEffect(() => {
+    const menu = view.selection.menu;
+    if (!menu) return;
+    function onPointerDown(e: PointerEvent) {
+      if (Date.now() < menuCloseGuardUntilRef.current) return;
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (menuPanelRef.current?.contains(target)) return;
+      if (
+        target instanceof Element &&
+        target.closest('.pm-graph-node-menu')
+      ) {
+        return;
+      }
+      dispatch({ type: 'CloseMenu' });
+    }
+    const timer = window.setTimeout(() => {
+      document.addEventListener('pointerdown', onPointerDown, true);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [view.selection.menu, dispatch]);
+
+  const hasGraph = Boolean(source && source.features.length > 0);
+  const canMountGraph = dataReady && hasGraph;
+  const hasVisibleNodes = scene.nodes.length > 0;
+
+  useEffect(() => {
+    if (!canMountGraph) return;
+    const el = containerRef.current;
+    if (!el) return;
+
+    const bootData = seedClusterPositions(g6DataRef.current);
+    const graphInstance = new Graph({
+      container: el,
+      autoFit: 'view',
+      padding: 32,
+      animation: false,
+      data: bootData,
+      layout: {
+        type: 'd3-force',
+        preventOverlap: true,
+        nodeSize: 56,
+        nodeSpacing: 28,
+        link: {
+          distance: (edge: { data?: { rel?: string } }) =>
+            edge.data?.rel === 'contains' ? 140 : 220,
+          strength: (edge: { data?: { rel?: string } }) =>
+            edge.data?.rel === 'contains' ? 0.35 : 0.08,
+          iterations: 2,
+        },
+        collide: { radius: 72, strength: 1, iterations: 8 },
+        manyBody: { strength: -1200, distanceMin: 48, distanceMax: 1100 },
+        center: { strength: 0.015 },
+        clustering: true,
+        clusterBy: 'cluster',
+        clusterNodeStrength: -220,
+        clusterEdgeDistance: 280,
+        clusterFociStrength: 0.14,
+        clusterNodeSize: 48,
+        alphaDecay: 0.02,
+        velocityDecay: 0.38,
+      },
+      node: {
+        style: {
+          size: (d: NodeData) => {
+            const kind = sceneNode(d)?.kind;
+            if (kind === 'module') return 46;
+            if (kind === 'page') return 28;
+            return 34;
+          },
+          fill: (d: NodeData) => {
+            const data = sceneNode(d);
+            const visual = data?.visual ?? 'normal';
+            if (visual === 'selected') return '#0958d9';
+            if (visual === 'path') return '#fa8c16';
+            if (data?.kind === 'module') return '#1677ff';
+            if (data?.kind === 'page') return '#13c2c2';
+            return '#69b1ff';
+          },
+          stroke: (d: NodeData) => {
+            const visual = sceneNode(d)?.visual ?? 'normal';
+            if (visual === 'selected') return '#003eb3';
+            if (visual === 'path') return '#d46b08';
+            return '#ffffff';
+          },
+          lineWidth: (d: NodeData) => {
+            const visual = sceneNode(d)?.visual;
+            return visual === 'selected' || visual === 'path' ? 3 : 2;
+          },
+          opacity: (d: NodeData) =>
+            sceneNode(d)?.visual === 'dim' ? 0.22 : 1,
+          labelText: (d: NodeData) => {
+            const data = sceneNode(d);
+            const title = data?.title ?? '';
+            const mark = data?.canExpand ? ' ⊕' : '';
+            return title.length > 10
+              ? `${title.slice(0, 10)}…${mark}`
+              : `${title}${mark}`;
+          },
+          labelPlacement: 'bottom',
+          labelOffsetY: 6,
+          labelFontSize: 11,
+          labelFontWeight: (d: NodeData) =>
+            sceneNode(d)?.kind === 'module' ? 700 : 500,
+          labelFill: '#1f2937',
+          labelOpacity: (d: NodeData) =>
+            sceneNode(d)?.visual === 'dim' ? 0.25 : 1,
+          labelBackground: true,
+          labelBackgroundFill: '#ffffff',
+          labelBackgroundOpacity: 0.88,
+          labelPadding: [2, 4],
+          cursor: 'grab',
+        },
+      },
+      edge: { style: { curve: false } },
+      behaviors: [
+        {
+          type: 'drag-canvas',
+          key: 'drag-canvas',
+          enable: (event: { targetType?: string }) =>
+            event.targetType === 'canvas',
+        },
+        'zoom-canvas',
+        {
+          type: 'drag-element',
+          key: 'drag-node',
+          dropEffect: 'none',
+          shadow: false,
+          animation: false,
+        },
+      ],
     });
 
-    if (showMentions && mentions) {
-      mentions
-        .filter((m) =>
-          mode === 'published' ? true : m.reviewStatus !== 'rejected',
-        )
-        .forEach((m, i) => {
-          laid.push({
-            id: m.id,
-            position: { x: (i % 5) * 240, y: 420 + Math.floor(i / 5) * 90 },
-            data: { label: m.label },
-            style: {
-              border: '1px dashed #8899aa',
-              borderRadius: 8,
-              padding: 6,
-              fontSize: 11,
-              width: 160,
-              color: '#667',
-              background: '#f3f5f7',
-            },
-          });
-        });
+    graphInstance.on('node:click', (evt: IElementEvent) => {
+      const id = String(evt.target.id);
+      if (clickTimerRef.current != null) {
+        window.clearTimeout(clickTimerRef.current);
+      }
+      clickTimerRef.current = window.setTimeout(() => {
+        clickTimerRef.current = null;
+        handlersRef.current.onSelect(id);
+      }, CLICK_DELAY_MS);
+    });
+
+    graphInstance.on('node:dblclick', (evt: IElementEvent) => {
+      if (clickTimerRef.current != null) {
+        window.clearTimeout(clickTimerRef.current);
+        clickTimerRef.current = null;
+      }
+      handlersRef.current.onExpand(String(evt.target.id));
+    });
+
+    graphInstance.on(NodeEvent.CONTEXT_MENU, (evt: IElementEvent) => {
+      if (clickTimerRef.current != null) {
+        window.clearTimeout(clickTimerRef.current);
+        clickTimerRef.current = null;
+      }
+      evt.preventDefault?.();
+      const native = eventNativeMouse(evt);
+      native?.preventDefault();
+      native?.stopPropagation();
+      const { x, y } = eventClientXY(evt, el);
+      handlersRef.current.onContextMenu(String(evt.target.id), x, y);
+    });
+
+    const blockBrowserMenu = (e: MouseEvent) => e.preventDefault();
+    el.addEventListener('contextmenu', blockBrowserMenu);
+
+    graphInstance.on('canvas:click', () => {
+      if (clickTimerRef.current != null) {
+        window.clearTimeout(clickTimerRef.current);
+        clickTimerRef.current = null;
+      }
+      handlersRef.current.onClear();
+    });
+
+    graphRef.current = graphInstance;
+    appliedStructureRef.current = structureKeyRef.current;
+    void (async () => {
+      await graphInstance.render();
+      if (!graphInstance.destroyed) {
+        graphInstance.stopLayout();
+        graphInstance.setOptions({ layout: undefined });
+      }
+    })();
+
+    const ro = new ResizeObserver(() => {
+      if (resizeTimerRef.current != null) {
+        window.clearTimeout(resizeTimerRef.current);
+      }
+      resizeTimerRef.current = window.setTimeout(() => {
+        resizeTimerRef.current = null;
+        const g = graphRef.current;
+        if (!g || g.destroyed) return;
+        void g.resize();
+      }, 120);
+    });
+    ro.observe(el);
+
+    return () => {
+      ro.disconnect();
+      el.removeEventListener('contextmenu', blockBrowserMenu);
+      if (resizeTimerRef.current != null) {
+        window.clearTimeout(resizeTimerRef.current);
+        resizeTimerRef.current = null;
+      }
+      appliedStructureRef.current = null;
+      graphInstance.destroy();
+      graphRef.current = null;
+    };
+  }, [canMountGraph]);
+
+  useEffect(() => {
+    if (!canMountGraph) return;
+    const g = graphRef.current;
+    if (!g || g.destroyed) return;
+    if (appliedStructureRef.current === structureKey) return;
+
+    const data = g6DataRef.current;
+    const prevPositions = new Map<string, { x: number; y: number }>();
+    try {
+      for (const n of g.getNodeData()) {
+        const x = Number(n.style?.x);
+        const y = Number(n.style?.y);
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          prevPositions.set(n.id, { x, y });
+        }
+      }
+    } catch {
+      // ignore
     }
 
-    const flowEdges: Edge[] = graph.edges
-      .filter((e) =>
-        mode === 'published' ? true : e.reviewStatus !== 'rejected',
-      )
-      .map((e) => ({
-        id: e.id,
-        source: e.from,
-        target: e.to,
-        label: e.rel,
-        style: {
-          stroke: e.reviewStatus === 'pending' ? '#c47b2c' : '#4a6fa5',
-          strokeDasharray: e.reviewStatus === 'pending' ? '4 4' : undefined,
+    const positioned: GraphData = {
+      nodes: (data.nodes ?? []).map((n) => {
+        const pos = prevPositions.get(n.id);
+        if (!pos) return n;
+        return {
+          ...n,
+          style: { ...(n.style ?? {}), x: pos.x, y: pos.y },
+        };
+      }),
+      edges: data.edges,
+    };
+    const next = seedClusterPositions(positioned, true);
+    appliedStructureRef.current = structureKey;
+    void (async () => {
+      await g.setData(next);
+      await g.render();
+      if (prevPositions.size === 0) await g.fitView();
+    })();
+  }, [structureKey, canMountGraph]);
+
+  const highlightKey = `${view.selection.selectedId ?? ''}:${view.policy.highlightScope}`;
+  const lastStructureForStyleRef = useRef(structureKey);
+  useEffect(() => {
+    if (!canMountGraph) return;
+    const g = graphRef.current;
+    if (!g || g.destroyed) return;
+    if (lastStructureForStyleRef.current !== structureKey) {
+      lastStructureForStyleRef.current = structureKey;
+      return;
+    }
+    const data = g6DataRef.current;
+    const nodeUpdates = (data.nodes ?? []).map((n) => ({
+      id: n.id,
+      data: n.data,
+    }));
+    const edgeUpdates = (data.edges ?? []).map((e) => ({
+      id: e.id!,
+      data: e.data,
+      style: e.style,
+    }));
+    void (async () => {
+      if (nodeUpdates.length) await g.updateNodeData(nodeUpdates);
+      if (edgeUpdates.length) await g.updateEdgeData(edgeUpdates);
+      await g.draw();
+    })();
+  }, [highlightKey, canMountGraph, structureKey, view.selection.selectedId]);
+
+  const { policy, selection } = view;
+  const focus = policy.focus;
+  const layers = policy.layers;
+  const selectedId = selection.selectedId;
+  const menu = selection.menu;
+
+  const selectedFeature = source?.featureById.get(selectedId ?? '');
+  const selectedMention =
+    selectedId && isPageId(selectedId)
+      ? source?.mentions.find((m) => m.id === selectedId)
+      : undefined;
+  const selectedKind = selectedFeature
+    ? resolveNodeKind(selectedFeature)
+    : selectedMention
+      ? 'page'
+      : null;
+  const selectedPage =
+    selectedKind === 'page' ? selectedFeature : undefined;
+  const selectedModuleOrFeature =
+    selectedFeature && selectedKind !== 'page' ? selectedFeature : undefined;
+
+  const focusAllowed = source ? allowedIds(source, policy) : null;
+  const childIds =
+    selectedId && source
+      ? [...(source.containsChildren.get(selectedId) ?? [])].filter((id) => {
+          if (focusAllowed && !focusAllowed.has(id)) return false;
+          return true;
+        })
+      : [];
+  const visibleChildIds = childIds.filter((id) => {
+    if (!source) return false;
+    const n = source.featureById.get(id);
+    if (n) {
+      const k = resolveNodeKind(n);
+      if (k === 'module') return layers.module;
+      if (k === 'page') return layers.page;
+      return layers.feature;
+    }
+    return isPageId(id) && layers.page;
+  });
+  const childCount = visibleChildIds.length;
+  const shownCount = visibleChildIds.filter((id) =>
+    view.reveal.ids.has(id),
+  ).length;
+  const canExpand = Boolean(selectedId) && shownCount < childCount;
+
+  const focusEdges = useMemo(() => {
+    if (!source || !selectedId) return [];
+    return source.edges
+      .filter((e) => e.from === selectedId || e.to === selectedId)
+      .map((e) => {
+        const outbound = e.from === selectedId;
+        const peerId = outbound ? e.to : e.from;
+        return {
+          id: e.id,
+          rel: e.rel,
+          direction: (outbound ? 'out' : 'in') as 'out' | 'in',
+          peerId,
+          peerTitle: resolveTitle(source, peerId),
+          reviewStatus: e.reviewStatus,
+          outOfScope: Boolean(focusAllowed && !focusAllowed.has(peerId)),
+        };
+      });
+  }, [source, selectedId, focusAllowed]);
+
+  const focusTitle =
+    focus && source ? resolveTitle(source, focus.id) : null;
+
+  function setLayer(key: keyof LayerVisibility, on: boolean) {
+    dispatch({ type: 'SetLayer', key, on });
+  }
+
+  function toggleFocus(kind: 'module' | 'page', id: string) {
+    if (focus?.kind === kind && focus.id === id) {
+      dispatch({ type: 'ClearFocus' });
+      return;
+    }
+    dispatch({ type: 'Focus', focus: { kind, id } });
+  }
+
+  function fitCanvas() {
+    const g = graphRef.current;
+    if (!g || g.destroyed) return;
+    void g.fitView();
+  }
+
+  function fitToNode(id: string) {
+    dispatch({ type: 'FitNode', id });
+    window.setTimeout(() => {
+      const g = graphRef.current;
+      if (!g || g.destroyed) return;
+      void g.focusElement(id, { duration: 200 });
+    }, 80);
+  }
+
+  function jumpTo(id: string) {
+    dispatch({ type: 'Jump', id });
+    window.setTimeout(() => {
+      const g = graphRef.current;
+      if (!g || g.destroyed) return;
+      void g.focusElement(id, { duration: 200 });
+    }, 120);
+  }
+
+  const menuNode = menu && source ? source.featureById.get(menu.id) : undefined;
+  const menuMention =
+    menu && source ? source.mentions.find((m) => m.id === menu.id) : undefined;
+  const menuKind = menuNode
+    ? resolveNodeKind(menuNode)
+    : menuMention
+      ? 'page'
+      : null;
+  const menuChildCount =
+    menu && source
+      ? [...(source.containsChildren.get(menu.id) ?? [])].filter((id) => {
+          if (focusAllowed && !focusAllowed.has(id)) return false;
+          return true;
+        }).length
+      : 0;
+
+  function layerLabel(on: boolean, text: string) {
+    return (
+      <span className="inline-flex items-center gap-6px">
+        {on ? <CheckOutlined /> : <BorderOutlined />}
+        {text}
+      </span>
+    );
+  }
+
+  const nodeMenuItems: MenuProps['items'] = menu
+    ? [
+        ...(menuKind === 'module'
+          ? [
+              {
+                key: 'focus-module',
+                icon: <AimOutlined />,
+                label:
+                  focus?.kind === 'module' && focus.id === menu.id
+                    ? '取消仅看此模块'
+                    : '仅看此模块',
+              },
+            ]
+          : []),
+        ...(menuKind === 'page'
+          ? [
+              {
+                key: 'focus-page',
+                icon: <AimOutlined />,
+                label:
+                  focus?.kind === 'page' && focus.id === menu.id
+                    ? '取消仅看此页'
+                    : '仅看此页',
+              },
+            ]
+          : []),
+        {
+          key: 'expand',
+          icon: <ExpandAltOutlined />,
+          label: '展开子节点',
+          disabled: menuChildCount === 0,
         },
-      }));
+        {
+          key: 'fit',
+          icon: <CompressOutlined />,
+          label: '定位到此节点',
+        },
+        { type: 'divider' as const },
+        {
+          key: 'hl-up',
+          label: layerLabel(policy.highlightScope === 'upstream', '高亮上游'),
+        },
+        {
+          key: 'hl-both',
+          label: layerLabel(policy.highlightScope === 'both', '高亮上+下游'),
+        },
+        ...(focus
+          ? [
+              {
+                key: 'clear-focus',
+                icon: <RollbackOutlined />,
+                label: '取消聚焦',
+              },
+            ]
+          : []),
+      ]
+    : [];
 
-    return { nodes: laid, edges: flowEdges };
-  }, [graph, mentions, mode, showMentions]);
+  function onNodeMenuClick(info: { key: string }) {
+    if (!menu) return;
+    const id = menu.id;
+    if (info.key === 'focus-module') {
+      toggleFocus('module', id);
+      return;
+    }
+    if (info.key === 'focus-page') {
+      toggleFocus('page', id);
+      return;
+    }
+    if (info.key === 'expand') {
+      dispatch({ type: 'Expand', id });
+      return;
+    }
+    if (info.key === 'fit') {
+      fitToNode(id);
+      return;
+    }
+    if (info.key === 'hl-up') {
+      dispatch({ type: 'SetHighlightScope', scope: 'upstream' });
+      dispatch({ type: 'FitNode', id });
+      return;
+    }
+    if (info.key === 'hl-both') {
+      dispatch({ type: 'SetHighlightScope', scope: 'both' });
+      dispatch({ type: 'FitNode', id });
+      return;
+    }
+    if (info.key === 'clear-focus') {
+      dispatch({ type: 'ClearFocus' });
+    }
+  }
 
-  const selectedNode = graph?.nodes.find((n) => n.id === selected);
+  const menuWidth = 220;
+  const menuHeight = 320;
+  const menuLeft = menu
+    ? menu.x + menuWidth > window.innerWidth - 8
+      ? Math.max(8, menu.x - menuWidth)
+      : Math.max(8, Math.min(menu.x, window.innerWidth - menuWidth - 8))
+    : 0;
+  const menuTop = menu
+    ? menu.y + menuHeight > window.innerHeight - 8
+      ? Math.max(8, menu.y - menuHeight)
+      : Math.max(8, Math.min(menu.y, window.innerHeight - menuHeight - 8))
+    : 0;
 
   return (
-    <div className="w-full">
-      <div className="mb-16px flex flex-wrap items-center justify-between gap-12px">
-        <div>
-          <Typography.Title level={3} className="mb-4px!">
+    <div className="page-fill w-full">
+      <div className="mb-10px shrink-0 flex flex-wrap items-center justify-between gap-10px">
+        <div className="min-w-0">
+          <Typography.Title level={4} className="mb-2px! mt-0!">
             图谱 <Tag color="blue">{system.name}</Tag>
           </Typography.Title>
-          <Typography.Text type="secondary">
-            可视化功能关系；草稿按优先级着色，页面提及默认隐藏。
+          <Typography.Text type="secondary" className="text-13px">
+            顶栏控制层级与展开；右键节点聚焦 / 高亮。取消聚焦保留已展开，「重置视图」才回首屏。
           </Typography.Text>
         </div>
-        <Space wrap>
+        <Space wrap size={8}>
           <Segmented
-            value={mode}
-            onChange={(v) => setMode(v as 'draft' | 'published')}
+            value={policy.mode}
+            onChange={(v) =>
+              dispatch({ type: 'SetMode', mode: v as 'draft' | 'published' })
+            }
             options={[
               { label: '草稿', value: 'draft' },
               { label: '已发布', value: 'published' },
             ]}
           />
           <Checkbox
-            checked={showMentions}
-            onChange={(e) => setShowMentions(e.target.checked)}
+            checked={layers.module}
+            onChange={(e) => setLayer('module', e.target.checked)}
           >
-            显示页面提及
+            模块
           </Checkbox>
+          <Checkbox
+            checked={layers.page}
+            onChange={(e) => setLayer('page', e.target.checked)}
+          >
+            页面
+          </Checkbox>
+          <Checkbox
+            checked={layers.feature}
+            onChange={(e) => setLayer('feature', e.target.checked)}
+          >
+            功能
+          </Checkbox>
+          <Button
+            icon={<NodeExpandOutlined />}
+            onClick={() => dispatch({ type: 'ExpandAll' })}
+          >
+            展开全部
+          </Button>
+          <Button
+            icon={<NodeCollapseOutlined />}
+            onClick={() => dispatch({ type: 'CollapseAll' })}
+          >
+            收起全部
+          </Button>
+          <Button icon={<CompressOutlined />} onClick={fitCanvas}>
+            适应画布
+          </Button>
+          <Button
+            icon={<RollbackOutlined />}
+            disabled={!focus}
+            onClick={() => dispatch({ type: 'ClearFocus' })}
+          >
+            取消聚焦
+          </Button>
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={() => dispatch({ type: 'ResetView' })}
+          >
+            重置视图
+          </Button>
         </Space>
       </div>
 
+      {focus && focusTitle ? (
+        <Alert
+          className="mb-10px shrink-0"
+          type="info"
+          showIcon
+          message={
+            <Space wrap>
+              <span>
+                当前仅看{focus.kind === 'module' ? '模块' : '页面'}：
+                <Typography.Text strong>{focusTitle}</Typography.Text>
+                （可展开子节点或点「展开全部」）
+              </span>
+              <Button
+                size="small"
+                type="link"
+                onClick={() => dispatch({ type: 'ClearFocus' })}
+              >
+                取消聚焦
+              </Button>
+            </Space>
+          }
+        />
+      ) : null}
+
+      {menu ? (
+        <div
+          ref={menuPanelRef}
+          className="fixed z-1050 min-w-220px rounded-6px bg-white shadow-lg border border-solid border-#f0f0f0"
+          style={{ left: menuLeft, top: menuTop }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <Menu
+            className="pm-graph-node-menu"
+            selectable={false}
+            items={nodeMenuItems}
+            onClick={onNodeMenuClick}
+            style={{ border: 'none', width: menuWidth }}
+          />
+        </div>
+      ) : null}
+
       {error ? (
         <Alert
-          className="mb-16px"
+          className="mb-10px shrink-0"
           type="error"
           showIcon
           message={error}
@@ -178,46 +904,577 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
         />
       ) : null}
 
-      {!graph || graph.nodes.length === 0 ? (
-        <Card>
-          <Empty description="暂无图谱数据。请先在「需求文档」上传并抽取。" />
-        </Card>
-      ) : (
-        <Card styles={{ body: { padding: 0 } }}>
-          <div className="h-620px w-full">
-            <ReactFlow
-              nodes={nodes}
-              edges={edges}
-              fitView
-              onNodeClick={(_, node) => setSelected(node.id)}
-              nodesDraggable
-              proOptions={{ hideAttribution: true }}
-            >
-              <Background />
-              <MiniMap />
-              <Controls />
-            </ReactFlow>
+      {source?.legacyFlat && hasGraph ? (
+        <Alert
+          className="mb-10px shrink-0"
+          type="warning"
+          showIcon
+          message="草稿为旧扁平模型，请重抽"
+        />
+      ) : null}
+
+      {!dataReady ? (
+        <Card className="flex-1 min-h-0">
+          <div className="py-48px flex justify-center">
+            <Spin tip="加载图谱…" />
           </div>
         </Card>
-      )}
-
-      {selectedNode ? (
-        <Card className="mt-16px" size="small" title={selectedNode.title}>
-          <Space wrap>
-            <Typography.Text code>{selectedNode.featureId}</Typography.Text>
-            <Tag>{selectedNode.priority}</Tag>
-            <Tag>{selectedNode.reviewStatus}</Tag>
-            <Typography.Text type="secondary">
-              conf {selectedNode.confidence.toFixed(2)}
-            </Typography.Text>
-          </Space>
-          {selectedNode.summary ? (
-            <Typography.Paragraph className="mt-12px! mb-0!">
-              {selectedNode.summary}
-            </Typography.Paragraph>
-          ) : null}
+      ) : !hasGraph ? (
+        <Card className="flex-1 min-h-0">
+          <Empty description="暂无图谱数据。请先在「文档」上传并抽取。" />
         </Card>
-      ) : null}
+      ) : (
+        <div className="flex-1 min-h-0 flex flex-col xl:flex-row gap-12px">
+          <Card
+            className="flex-1 min-h-240px xl:min-h-0 min-w-0 h-full"
+            styles={{
+              body: {
+                padding: 0,
+                flex: 1,
+                minHeight: 0,
+                height: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+              },
+            }}
+          >
+            <div className="relative flex-1 min-h-0 w-full bg-#f5f7fa">
+              <div ref={containerRef} className="absolute inset-0" />
+              {canMountGraph && !hasVisibleNodes ? (
+                <div className="absolute inset-0 z-10 flex items-center justify-center bg-#f5f7fa/92">
+                  <Empty description="当前层级或聚焦下无可见节点，可调整顶栏勾选或取消聚焦" />
+                </div>
+              ) : null}
+            </div>
+          </Card>
+
+          <Card
+            className="w-full xl:w-320px shrink-0 max-h-[40vh] xl:max-h-none xl:h-full min-h-0"
+            size="small"
+            styles={{
+              body: {
+                height: 'calc(100% - 48px)',
+                overflowY: 'auto',
+                paddingTop: 12,
+              },
+            }}
+            title={
+              selectedPage || selectedMention ? (
+                <Space>
+                  <ApartmentOutlined />
+                  {selectedPage?.title ?? selectedMention?.label}
+                </Space>
+              ) : selectedModuleOrFeature ? (
+                <Space>
+                  <ApartmentOutlined />
+                  {selectedModuleOrFeature.title}
+                </Space>
+              ) : (
+                '结构说明'
+              )
+            }
+          >
+            {selectedPage ? (
+              <SidebarDetail
+                code={selectedPage.featureId}
+                kindTag={<Tag color="cyan">页面</Tag>}
+                priority={selectedPage.priority}
+                reviewStatus={selectedPage.reviewStatus}
+                summary={selectedPage.summary}
+                routes={selectedPage.routes}
+                focusActive={focus?.kind === 'page' && focus.id === selectedPage.id}
+                focusLabel="仅看此页"
+                onToggleFocus={() => toggleFocus('page', selectedPage.id)}
+                canExpand={canExpand}
+                expandRemain={childCount - shownCount}
+                onExpand={() => dispatch({ type: 'Expand', id: selectedPage.id })}
+                focusEdges={focusEdges}
+                mode={policy.mode}
+                upstreamIds={[...scene.upstreamIds].filter(
+                  (id) => id !== selectedPage.id,
+                )}
+                downstreamIds={[...scene.downstreamIds].filter(
+                  (id) => id !== selectedPage.id,
+                )}
+                titleOf={(id) => (source ? resolveTitle(source, id) : id)}
+                onJump={jumpTo}
+                focusAllowedIds={focusAllowed}
+              />
+            ) : selectedMention ? (
+              <SidebarDetail
+                code={selectedMention.id}
+                kindTag={<Tag color="cyan">页面提及</Tag>}
+                priority={selectedMention.priority}
+                reviewStatus={selectedMention.reviewStatus}
+                summary={
+                  selectedMention.hintedPath
+                    ? `路径提示： ${selectedMention.hintedPath}`
+                    : undefined
+                }
+                focusActive={
+                  focus?.kind === 'page' && focus.id === selectedMention.id
+                }
+                focusLabel="仅看此页"
+                onToggleFocus={() => toggleFocus('page', selectedMention.id)}
+                canExpand={canExpand}
+                expandRemain={childCount - shownCount}
+                onExpand={() =>
+                  dispatch({ type: 'Expand', id: selectedMention.id })
+                }
+                focusEdges={focusEdges}
+                mode={policy.mode}
+                upstreamIds={[...scene.upstreamIds].filter(
+                  (id) => id !== selectedMention.id,
+                )}
+                downstreamIds={[...scene.downstreamIds].filter(
+                  (id) => id !== selectedMention.id,
+                )}
+                titleOf={(id) => (source ? resolveTitle(source, id) : id)}
+                onJump={jumpTo}
+                focusAllowedIds={focusAllowed}
+              />
+            ) : !selectedModuleOrFeature ? (
+              <Space direction="vertical" size={10}>
+                <Typography.Paragraph className="mb-0! text-13px!">
+                  <Tag color="blue">模块</Tag>
+                  <Tag color="cyan">页面</Tag>
+                  <Tag color="processing">功能</Tag>
+                  顶栏勾选控制层级；右键节点可聚焦与高亮。
+                </Typography.Paragraph>
+                <Typography.Text type="secondary" className="text-12px!">
+                  {focus
+                    ? `聚焦 ${focus.kind === 'module' ? '模块' : '页面'} · `
+                    : '全站 · '}
+                  可见 {scene.nodes.length} 节点
+                </Typography.Text>
+              </Space>
+            ) : (
+              <Space direction="vertical" className="w-full" size={12}>
+                <Typography.Text code>
+                  {selectedModuleOrFeature.featureId}
+                </Typography.Text>
+                <Space wrap>
+                  <Tag
+                    color={
+                      selectedKind === 'module' ? 'blue' : 'processing'
+                    }
+                  >
+                    {selectedKind === 'module' ? '模块' : '功能'}
+                  </Tag>
+                  <Tag>{selectedModuleOrFeature.priority}</Tag>
+                  <Tag>
+                    {reviewLabel(selectedModuleOrFeature.reviewStatus)}
+                  </Tag>
+                </Space>
+                {selectedKind === 'module' ? (
+                  <Button
+                    icon={<AimOutlined />}
+                    type={
+                      focus?.kind === 'module' &&
+                      focus.id === selectedModuleOrFeature.id
+                        ? 'primary'
+                        : 'default'
+                    }
+                    onClick={() =>
+                      toggleFocus('module', selectedModuleOrFeature.id)
+                    }
+                  >
+                    {focus?.kind === 'module' &&
+                    focus.id === selectedModuleOrFeature.id
+                      ? '取消仅看此模块'
+                      : '仅看此模块'}
+                  </Button>
+                ) : null}
+                {selectedModuleOrFeature.summary ? (
+                  <Typography.Paragraph className="mb-0! text-13px!">
+                    {selectedModuleOrFeature.summary}
+                  </Typography.Paragraph>
+                ) : null}
+                {policy.mode === 'draft' &&
+                selectedModuleOrFeature.reviewStatus !== 'rejected' ? (
+                  <Button
+                    icon={<AuditOutlined />}
+                    onClick={() => {
+                      navigate(
+                        `/systems/${encodeURIComponent(system.id)}/requirements?step=review&reviewNode=${encodeURIComponent(selectedModuleOrFeature.id)}`,
+                      );
+                    }}
+                  >
+                    去审阅
+                  </Button>
+                ) : null}
+                {canExpand ? (
+                  <Button
+                    type="primary"
+                    icon={<ExpandAltOutlined />}
+                    onClick={() =>
+                      dispatch({
+                        type: 'Expand',
+                        id: selectedModuleOrFeature.id,
+                      })
+                    }
+                  >
+                    展开剩余子节点（{childCount - shownCount}）
+                  </Button>
+                ) : childCount > 0 ? (
+                  <Tag color="blue">子节点已全部展开（{childCount}）</Tag>
+                ) : (
+                  <Typography.Text type="secondary">
+                    无「包含」子节点
+                  </Typography.Text>
+                )}
+                <FocusEdgeList
+                  rows={focusEdges}
+                  mode={policy.mode}
+                  onJump={jumpTo}
+                />
+                <RelationList
+                  title={`上游 / 前置（${Math.max(scene.upstreamIds.size - 1, 0)}）`}
+                  ids={[...scene.upstreamIds].filter(
+                    (id) => id !== selectedModuleOrFeature.id,
+                  )}
+                  titleOf={(id) => (source ? resolveTitle(source, id) : id)}
+                  empty="暂无 depends_on / prerequisite / 所属父级"
+                  onJump={jumpTo}
+                  focusAllowedIds={focusAllowed}
+                />
+                <RelationList
+                  title={`下游（${Math.max(scene.downstreamIds.size - 1, 0)}）`}
+                  ids={[...scene.downstreamIds].filter(
+                    (id) => id !== selectedModuleOrFeature.id,
+                  )}
+                  titleOf={(id) => (source ? resolveTitle(source, id) : id)}
+                  empty="暂无被依赖 / 子包含"
+                  onJump={jumpTo}
+                  focusAllowedIds={focusAllowed}
+                />
+              </Space>
+            )}
+          </Card>
+        </div>
+      )}
     </div>
   );
+}
+
+function buildEmptySource(): GraphSource {
+  return buildSource([], [], [], 'draft');
+}
+
+function sceneNode(node: NodeData): SceneNode | undefined {
+  return node.data as SceneNode | undefined;
+}
+
+function SidebarDetail({
+  code,
+  kindTag,
+  priority,
+  reviewStatus,
+  summary,
+  routes,
+  focusActive,
+  focusLabel,
+  onToggleFocus,
+  canExpand,
+  expandRemain,
+  onExpand,
+  focusEdges,
+  mode,
+  upstreamIds,
+  downstreamIds,
+  titleOf,
+  onJump,
+  focusAllowedIds,
+}: {
+  code: string;
+  kindTag: ReactNode;
+  priority: string;
+  reviewStatus: string;
+  summary?: string;
+  routes?: { hintedPath: string }[];
+  focusActive: boolean;
+  focusLabel: string;
+  onToggleFocus: () => void;
+  canExpand: boolean;
+  expandRemain: number;
+  onExpand: () => void;
+  focusEdges: {
+    id: string;
+    rel: keyof typeof REL_LABEL;
+    direction: 'out' | 'in';
+    peerId: string;
+    peerTitle: string;
+    reviewStatus?: string;
+    outOfScope?: boolean;
+  }[];
+  mode: 'draft' | 'published';
+  upstreamIds: string[];
+  downstreamIds: string[];
+  titleOf: (id: string) => string;
+  onJump: (id: string) => void;
+  focusAllowedIds: Set<string> | null;
+}) {
+  return (
+    <Space direction="vertical" className="w-full" size={12}>
+      <Typography.Text code>{code}</Typography.Text>
+      <Space wrap>
+        {kindTag}
+        <Tag>{priority}</Tag>
+        <Tag>{reviewLabel(reviewStatus)}</Tag>
+      </Space>
+      <Button
+        icon={<AimOutlined />}
+        type={focusActive ? 'primary' : 'default'}
+        onClick={onToggleFocus}
+      >
+        {focusActive ? `取消${focusLabel}` : focusLabel}
+      </Button>
+      {summary ? (
+        <Typography.Paragraph className="mb-0! text-13px!">
+          {summary}
+        </Typography.Paragraph>
+      ) : null}
+      {(routes?.length ?? 0) > 0 ? (
+        <div>
+          <Typography.Text strong>路径提示</Typography.Text>
+          <ul className="mt-8px mb-0 pl-18px text-13px">
+            {routes!.map((r, i) => (
+              <li key={`${r.hintedPath}-${i}`} className="mb-4px">
+                <Typography.Text code>{r.hintedPath}</Typography.Text>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {canExpand ? (
+        <Button type="primary" icon={<ExpandAltOutlined />} onClick={onExpand}>
+          展开子节点（{expandRemain}）
+        </Button>
+      ) : null}
+      <FocusEdgeList rows={focusEdges} mode={mode} onJump={onJump} />
+      <RelationList
+        title={`上游 / 前置（${upstreamIds.length}）`}
+        ids={upstreamIds}
+        titleOf={titleOf}
+        empty="暂无所属父级 / 依赖"
+        onJump={onJump}
+        focusAllowedIds={focusAllowedIds}
+      />
+      <RelationList
+        title={`下游（${downstreamIds.length}）`}
+        ids={downstreamIds}
+        titleOf={titleOf}
+        empty="暂无子包含"
+        onJump={onJump}
+        focusAllowedIds={focusAllowedIds}
+      />
+    </Space>
+  );
+}
+
+function FocusEdgeList({
+  rows,
+  mode,
+  onJump,
+}: {
+  rows: {
+    id: string;
+    rel: keyof typeof REL_LABEL;
+    direction: 'out' | 'in';
+    peerId: string;
+    peerTitle: string;
+    reviewStatus?: string;
+    outOfScope?: boolean;
+  }[];
+  mode: 'draft' | 'published';
+  onJump: (id: string) => void;
+}) {
+  return (
+    <div>
+      <Typography.Text strong>相关边（{rows.length}）</Typography.Text>
+      {rows.length === 0 ? (
+        <Typography.Paragraph type="secondary" className="mt-6px! mb-0!">
+          当前节点暂无关系边
+        </Typography.Paragraph>
+      ) : (
+        <ul className="mt-8px mb-0 pl-18px text-13px">
+          {rows.map((row) => (
+            <li key={row.id} className="mb-6px">
+              <Space size={4} wrap>
+                <Tag>{row.direction === 'out' ? '出' : '入'}</Tag>
+                <Tag>{REL_LABEL[row.rel] ?? row.rel}</Tag>
+                {row.outOfScope ? <Tag>范围外</Tag> : null}
+                {mode === 'draft' && row.reviewStatus ? (
+                  <Tag>{reviewLabel(row.reviewStatus)}</Tag>
+                ) : null}
+                <button
+                  type="button"
+                  className={
+                    row.outOfScope
+                      ? 'bg-transparent border-0 p-0 text-#8c8c8c cursor-pointer text-left'
+                      : 'bg-transparent border-0 p-0 text-#1677ff cursor-pointer text-left'
+                  }
+                  onClick={() => onJump(row.peerId)}
+                >
+                  {row.peerTitle}
+                </button>
+              </Space>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function RelationList({
+  title,
+  ids,
+  titleOf,
+  empty,
+  onJump,
+  focusAllowedIds,
+}: {
+  title: string;
+  ids: string[];
+  titleOf: (id: string) => string;
+  empty: string;
+  onJump: (id: string) => void;
+  focusAllowedIds: Set<string> | null;
+}) {
+  return (
+    <div>
+      <Typography.Text strong>{title}</Typography.Text>
+      {ids.length === 0 ? (
+        <Typography.Paragraph type="secondary" className="mt-6px! mb-0!">
+          {empty}
+        </Typography.Paragraph>
+      ) : (
+        <ul className="mt-8px mb-0 pl-18px text-13px">
+          {ids.map((id) => {
+            const outOfScope = Boolean(
+              focusAllowedIds && !focusAllowedIds.has(id),
+            );
+            return (
+              <li key={id} className="mb-4px">
+                <Space size={4} wrap>
+                  {outOfScope ? <Tag>范围外</Tag> : null}
+                  <button
+                    type="button"
+                    className={
+                      outOfScope
+                        ? 'bg-transparent border-0 p-0 text-#8c8c8c cursor-pointer text-left'
+                        : 'bg-transparent border-0 p-0 text-#1677ff cursor-pointer text-left'
+                    }
+                    onClick={() => onJump(id)}
+                  >
+                    {titleOf(id)}
+                  </button>
+                </Space>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function seedClusterPositions(
+  data: GraphData,
+  onlyMissing = false,
+): GraphData {
+  const nodes = data.nodes ?? [];
+  if (nodes.length === 0) return data;
+
+  function clusterOf(n: (typeof nodes)[number]): string {
+    const top = (n as { cluster?: string }).cluster;
+    return String(top ?? (n.data as SceneNode | undefined)?.cluster ?? n.id);
+  }
+
+  const clusterIndex = new Map<string, number>();
+  const clusterMembers = new Map<string, string[]>();
+  let nextIndex = 0;
+  for (const n of nodes) {
+    const cluster = clusterOf(n);
+    if (!clusterIndex.has(cluster)) {
+      clusterIndex.set(cluster, nextIndex);
+      nextIndex += 1;
+    }
+    const list = clusterMembers.get(cluster) ?? [];
+    list.push(n.id);
+    clusterMembers.set(cluster, list);
+  }
+  const clusterCount = Math.max(clusterIndex.size, 1);
+  const memberIndex = new Map<string, { i: number; n: number }>();
+  for (const ids of clusterMembers.values()) {
+    ids.forEach((id, i) => memberIndex.set(id, { i, n: ids.length }));
+  }
+
+  return {
+    ...data,
+    nodes: nodes.map((n) => {
+      const existingX = Number(n.style?.x);
+      const existingY = Number(n.style?.y);
+      if (
+        onlyMissing &&
+        Number.isFinite(existingX) &&
+        Number.isFinite(existingY)
+      ) {
+        return n;
+      }
+      const cluster = clusterOf(n);
+      const idx = clusterIndex.get(cluster) ?? 0;
+      const angle = (idx / clusterCount) * Math.PI * 2;
+      const radius = 220 + idx * 36;
+      const cx = Math.cos(angle) * radius;
+      const cy = Math.sin(angle) * radius;
+      const mem = memberIndex.get(n.id) ?? { i: 0, n: 1 };
+      const localAngle =
+        mem.n <= 1 ? 0 : (mem.i / mem.n) * Math.PI * 2 + angle;
+      const localR = mem.n <= 1 ? 0 : 56 + mem.n * 8;
+      return {
+        ...n,
+        style: {
+          ...(n.style ?? {}),
+          x: cx + Math.cos(localAngle) * localR,
+          y: cy + Math.sin(localAngle) * localR,
+        },
+      };
+    }),
+  };
+}
+
+function eventNativeMouse(evt: IElementEvent): MouseEvent | undefined {
+  const anyEvt = evt as unknown as {
+    nativeEvent?: MouseEvent;
+    originalEvent?: MouseEvent;
+  };
+  return anyEvt.nativeEvent ?? anyEvt.originalEvent;
+}
+
+function eventClientXY(
+  evt: IElementEvent,
+  fallbackEl?: HTMLElement | null,
+): { x: number; y: number } {
+  const anyEvt = evt as unknown as {
+    client?: { x: number; y: number };
+    clientX?: number;
+    clientY?: number;
+    nativeEvent?: MouseEvent;
+    originalEvent?: MouseEvent;
+  };
+  if (anyEvt.client && Number.isFinite(anyEvt.client.x)) {
+    return { x: anyEvt.client.x, y: anyEvt.client.y };
+  }
+  if (Number.isFinite(anyEvt.clientX) && Number.isFinite(anyEvt.clientY)) {
+    return { x: Number(anyEvt.clientX), y: Number(anyEvt.clientY) };
+  }
+  const native = anyEvt.nativeEvent ?? anyEvt.originalEvent;
+  if (native) return { x: native.clientX, y: native.clientY };
+  if (fallbackEl) {
+    const rect = fallbackEl.getBoundingClientRect();
+    return { x: rect.left + 24, y: rect.top + 24 };
+  }
+  return { x: 12, y: 12 };
 }

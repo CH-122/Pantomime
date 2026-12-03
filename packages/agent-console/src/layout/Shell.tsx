@@ -16,7 +16,7 @@ import {
   CodeOutlined,
   DeploymentUnitOutlined,
   FileTextOutlined,
-  PartitionOutlined,
+  ToolOutlined,
 } from '@ant-design/icons';
 import {
   SYSTEM_NAV_GROUPS,
@@ -38,9 +38,9 @@ interface ShellProps {
 const SECTION_ICON: Record<SystemSection, ReactNode> = {
   overview: <ApartmentOutlined />,
   requirements: <FileTextOutlined />,
-  relations: <PartitionOutlined />,
   graph: <ClusterOutlined />,
   manifest: <DeploymentUnitOutlined />,
+  advanced: <ToolOutlined />,
   code: <CodeOutlined />,
 };
 
@@ -63,11 +63,11 @@ export function Shell({ activeSystem, section, children }: ShellProps) {
   }));
 
   return (
-    <Layout className="min-h-100vh">
+    <Layout className="h-100vh overflow-hidden">
       <Header
-        className="sticky top-0 z-20 flex items-center justify-between px-20px! border-b border-line"
+        className="z-20 flex items-center justify-between px-20px! border-b border-line shrink-0"
         style={{
-          height: 64,
+          height: 56,
           lineHeight: 'normal',
           overflow: 'visible',
         }}
@@ -114,37 +114,43 @@ export function Shell({ activeSystem, section, children }: ShellProps) {
         )}
       </Header>
 
-      <Layout>
+      <Layout className="flex-1 min-h-0 overflow-hidden">
         {inSystem && activeSystem ? (
           <Sider
-            width={240}
+            width={220}
             breakpoint="lg"
             collapsedWidth={0}
-            className="border-r border-line!"
-            style={{ background: token.colorBgContainer }}
+            className="console-sider border-r border-line! overflow-y-auto!"
+            style={{
+              background: token.colorBgContainer,
+              height: '100%',
+              position: 'sticky',
+              top: 0,
+              insetInlineStart: 0,
+            }}
           >
-            <div className="p-12px">
+            <div className="p-10px">
               <Typography.Link
                 onClick={() => navigate(systemsPath())}
-                className="inline-flex items-center gap-6px mb-12px"
+                className="inline-flex items-center gap-6px mb-10px text-13px"
               >
                 <ArrowLeftOutlined /> 全部系统
               </Typography.Link>
               <div
-                className="mb-12px p-12px rounded-8px"
+                className="mb-10px p-10px rounded-8px"
                 style={{
                   background: token.colorFillAlter,
                   border: `1px solid ${token.colorBorderSecondary}`,
                 }}
               >
-                <div className="text-14px font-600 mb-6px">
+                <div className="text-13px font-600 mb-4px">
                   {activeSystem.name}
                 </div>
-                <Typography.Text code copyable>
+                <Typography.Text code copyable className="text-12px!">
                   {activeSystem.id}
                 </Typography.Text>
                 {activeSystem.baseUrl ? (
-                  <div className="mt-6px text-12px text-muted break-all leading-20px">
+                  <div className="mt-4px text-12px text-muted break-all leading-18px">
                     {activeSystem.baseUrl}
                   </div>
                 ) : null}
@@ -163,7 +169,7 @@ export function Shell({ activeSystem, section, children }: ShellProps) {
           </Sider>
         ) : null}
 
-        <Content className="p-20px md:p-24px w-full min-w-0">
+        <Content className="console-main p-14px md:p-18px w-full min-w-0 flex-1 min-h-0 overflow-hidden flex flex-col">
           {children}
         </Content>
       </Layout>

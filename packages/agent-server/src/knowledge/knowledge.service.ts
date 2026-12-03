@@ -3,12 +3,14 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, LessThan, Repository } from 'typeorm';
 import type {
   KnowledgeChunk,
   KnowledgeDocumentMeta,
+  KnowledgeDocumentRole,
   KnowledgeGraphDraft,
   KnowledgeGraphEdge,
   KnowledgeGraphFeatureNode,
@@ -17,6 +19,12 @@ import type {
   KnowledgeReviewStatus,
   PlatformKnowledgePackage,
 } from '@pantomime/agent-protocol';
+import { OpenAiClient } from '../llm/openai.client';
+import { applyAutoReview } from './auto-review';
+import {
+  enrichEvidenceByLlm,
+  enrichEvidenceBySearch,
+} from './agent-review';
 import { KnowledgeDocumentEntity } from './entities/knowledge-document.entity';
 import { KnowledgeChunkEntity } from './entities/knowledge-chunk.entity';
 import { KnowledgeJobEntity } from './entities/knowledge-job.entity';
@@ -27,15 +35,37 @@ import { KnowledgeParseService } from './knowledge-parse.service';
 import {
   KnowledgeExtractService,
   mergeIntoDraft,
+  type ExtractCatalogEntry,
+  type ExtractPlatformContext,
 } from './knowledge-extract.service';
+import { consolidateNearDuplicates } from './near-duplicate';
+import { mergePageMentionsIntoPageRoutes } from './page-mentions-merge';
+import { decodeUploadFilename } from './filename-encoding';
+import { PlatformsService } from '../platforms/platforms.service';
 
 const MAX_UPLOAD_BYTES = Number(
   process.env.KNOWLEDGE_MAX_UPLOAD_BYTES ?? 20 * 1024 * 1024,
 );
 
+/** 单文档解析+抽取总超时（默认 12 分钟） */
+function knowledgeJobTimeoutMs(): number {
+  const n = Number(process.env.KNOWLEDGE_JOB_TIMEOUT_MS ?? 12 * 60 * 1000);
+  return Number.isFinite(n) && n >= 60_000 ? n : 12 * 60 * 1000;
+}
+
+/** parsing/extracting/pending 超过此时长未更新 → 视为僵死（默认 15 分钟） */
+function knowledgeStaleMs(): number {
+  const n = Number(process.env.KNOWLEDGE_EXTRACT_STALE_MS ?? 15 * 60 * 1000);
+  return Number.isFinite(n) && n >= 60_000 ? n : 15 * 60 * 1000;
+}
+
 @Injectable()
-export class KnowledgeService {
+export class KnowledgeService implements OnModuleInit {
   private readonly logger = new Logger(KnowledgeService.name);
+  /** 文档处理代数：超时/重入时递增，旧任务写库前检查并放弃 */
+  private readonly jobGeneration = new Map<string, number>();
+  /** 文档级自动重试已用次数（成功或放弃后清除） */
+  private readonly docAutoRetryUsed = new Map<string, number>();
 
   constructor(
     @InjectRepository(KnowledgeDocumentEntity)
@@ -51,24 +81,103 @@ export class KnowledgeService {
     private readonly storage: KnowledgeStorageService,
     private readonly parser: KnowledgeParseService,
     private readonly extractor: KnowledgeExtractService,
+    private readonly platforms: PlatformsService,
+    private readonly openai: OpenAiClient,
   ) {}
 
+  async onModuleInit(): Promise<void> {
+    try {
+      const n = await this.reclaimStaleProcessingDocuments();
+      if (n > 0) {
+        this.logger.warn(
+          `启动回收：将 ${n} 篇卡住的解析/抽取文档标记为 failed`,
+        );
+      }
+    } catch (err) {
+      this.logger.error(
+        `启动回收僵死文档失败：${err instanceof Error ? err.message : err}`,
+      );
+    }
+  }
+
   async listDocuments(platformId: string): Promise<KnowledgeDocumentMeta[]> {
+    // 列表时顺带回收本平台僵死任务，避免 UI 一直「抽取中」
+    await this.reclaimStaleProcessingDocuments(platformId).catch((err) => {
+      this.logger.warn(
+        `回收僵死文档失败：${err instanceof Error ? err.message : err}`,
+      );
+    });
     const rows = await this.documents.find({
       where: { platformId },
       order: { uploadedAt: 'DESC' },
     });
+    for (const row of rows) {
+      await this.maybeRepairFilename(row);
+    }
     return rows.map((r) => this.toDocMeta(r));
   }
 
   async getDocument(
     platformId: string,
     documentId: string,
-  ): Promise<KnowledgeDocumentMeta & { parsedText?: string }> {
+  ): Promise<
+    KnowledgeDocumentMeta & {
+      parsedText?: string;
+      /** 预览面板用：与 meta.sourceKind（知识来源）不同 */
+      previewKind: 'text' | 'pdf' | 'binary';
+      sourceText?: string;
+    }
+  > {
     const row = await this.requireDocument(platformId, documentId);
+    await this.maybeRepairFilename(row);
+    const lower = row.filename.toLowerCase();
+    const mime = row.mime || '';
+    let previewKind: 'text' | 'pdf' | 'binary' = 'binary';
+    let sourceText: string | undefined;
+
+    if (
+      mime.includes('markdown') ||
+      mime === 'text/plain' ||
+      lower.endsWith('.md') ||
+      lower.endsWith('.txt')
+    ) {
+      previewKind = 'text';
+      try {
+        const buf = await this.storage.readBytes(row.storagePath);
+        sourceText = buf.toString('utf8');
+      } catch {
+        sourceText = row.parsedText ?? undefined;
+      }
+    } else if (mime.includes('pdf') || lower.endsWith('.pdf')) {
+      previewKind = 'pdf';
+    } else if (
+      mime.includes('wordprocessingml') ||
+      lower.endsWith('.docx')
+    ) {
+      // 浏览器难直接预览 docx：左侧展示已抽取纯文本作为「源内容可读版」
+      previewKind = 'text';
+      sourceText = row.parsedText ?? undefined;
+    }
+
     return {
       ...this.toDocMeta(row),
       parsedText: row.parsedText ?? undefined,
+      previewKind,
+      sourceText,
+    };
+  }
+
+  async getDocumentFile(
+    platformId: string,
+    documentId: string,
+  ): Promise<{ filename: string; mime: string; buffer: Buffer }> {
+    const row = await this.requireDocument(platformId, documentId);
+    await this.maybeRepairFilename(row);
+    const buffer = await this.storage.readBytes(row.storagePath);
+    return {
+      filename: decodeUploadFilename(row.filename),
+      mime: row.mime || 'application/octet-stream',
+      buffer,
     };
   }
 
@@ -77,6 +186,8 @@ export class KnowledgeService {
     filename: string;
     mime: string;
     buffer: Buffer;
+    documentRole?: KnowledgeDocumentRole;
+    extractHint?: string | null;
   }): Promise<KnowledgeDocumentMeta> {
     if (!input.buffer.length) {
       throw new BadRequestException('空文件');
@@ -100,6 +211,8 @@ export class KnowledgeService {
       sizeBytes: input.buffer.length,
       storagePath: saved.storagePath,
       sourceKind: 'product_doc',
+      documentRole: input.documentRole ?? 'requirement',
+      extractHint: normalizeExtractHint(input.extractHint),
       parseStatus: 'pending',
       parsedText: null,
       error: null,
@@ -107,13 +220,28 @@ export class KnowledgeService {
     const row = await this.documents.save(entity);
 
     // 异步解析+抽取，不阻塞上传响应
-    void this.runParseAndExtract(row.id).catch((err) => {
-      this.logger.error(
-        `文档 ${row.id} 处理失败：${err instanceof Error ? err.message : err}`,
-      );
-    });
+    this.enqueueParseAndExtract(row.id);
 
     return this.toDocMeta(row);
+  }
+
+  async patchDocument(
+    platformId: string,
+    documentId: string,
+    patch: {
+      documentRole?: KnowledgeDocumentRole;
+      extractHint?: string | null;
+    },
+  ): Promise<KnowledgeDocumentMeta> {
+    const row = await this.requireDocument(platformId, documentId);
+    if (patch.documentRole !== undefined) {
+      row.documentRole = patch.documentRole;
+    }
+    if (patch.extractHint !== undefined) {
+      row.extractHint = normalizeExtractHint(patch.extractHint);
+    }
+    const saved = await this.documents.save(row);
+    return this.toDocMeta(saved);
   }
 
   async reprocessDocument(
@@ -124,24 +252,244 @@ export class KnowledgeService {
     row.parseStatus = 'pending';
     row.error = null;
     await this.documents.save(row);
-    void this.runParseAndExtract(row.id).catch((err) => {
-      this.logger.error(
-        `文档 ${row.id} 重处理失败：${err instanceof Error ? err.message : err}`,
-      );
-    });
+    this.enqueueParseAndExtract(row.id);
     return this.toDocMeta(row);
   }
 
   async deleteDocument(platformId: string, documentId: string): Promise<void> {
     const row = await this.requireDocument(platformId, documentId);
+
     await this.chunks.delete({ documentId });
+    await this.jobs.delete({ documentId });
     await this.storage.remove(row.storagePath);
     await this.documents.delete({ id: documentId });
+    // 按「当前仍存在的文档」全量清洗草稿（含历史删除留下的脏 sourceDocumentIds）
+    await this.sanitizeDraftOrphans(platformId);
+  }
+
+  /**
+   * 按平台下仍存在的文档 / chunk，清洗 Draft 孤儿：
+   * - sourceDocumentIds 只保留仍在库中的文档 id；清空则删节点/边/提及
+   * - evidence 只保留仍在库中的 chunk
+   * - 边端点节点不存在则删边
+   * - 不修改已发布知识包
+   */
+  async sanitizeDraftOrphans(platformId: string): Promise<KnowledgeGraphDraft | null> {
+    const draft = await this.drafts.findOne({ where: { platformId } });
+    if (!draft) return null;
+
+    const liveDocs = await this.documents.find({
+      where: { platformId },
+      select: ['id'],
+    });
+    const liveDocIds = new Set(liveDocs.map((d) => d.id));
+    const liveChunks = await this.chunks.find({
+      where: { platformId },
+      select: ['id'],
+    });
+    const liveChunkIds = new Set(liveChunks.map((c) => c.id));
+
+    const beforeNodes = draft.graph.nodes.length;
+    const beforeEdges = draft.graph.edges.length;
+    const beforeMentions = draft.pageMentions.length;
+
+    const nodes = draft.graph.nodes
+      .map((n) => {
+        const sourceDocumentIds = (n.sourceDocumentIds ?? []).filter((id) =>
+          liveDocIds.has(id),
+        );
+        const evidence = (n.evidence ?? [])
+          .filter((e) => liveChunkIds.has(e.chunkId))
+          .slice(0, 8);
+        return {
+          ...n,
+          sourceDocumentIds,
+          evidence: evidence.length > 0 ? evidence : undefined,
+        };
+      })
+      .filter((n) => n.sourceDocumentIds.length > 0);
+
+    const keptNodeIds = new Set(nodes.map((n) => n.id));
+
+    const edges = draft.graph.edges
+      .map((e) => {
+        const sourceDocumentIds = (e.sourceDocumentIds ?? []).filter((id) =>
+          liveDocIds.has(id),
+        );
+        const evidence = (e.evidence ?? [])
+          .filter((ev) => liveChunkIds.has(ev.chunkId))
+          .slice(0, 8);
+        return {
+          ...e,
+          sourceDocumentIds,
+          evidence: evidence.length > 0 ? evidence : undefined,
+        };
+      })
+      .filter(
+        (e) =>
+          e.sourceDocumentIds.length > 0 &&
+          keptNodeIds.has(e.from) &&
+          keptNodeIds.has(e.to),
+      );
+
+    const pageMentions = draft.pageMentions
+      .map((m) => {
+        const sourceDocumentIds = (m.sourceDocumentIds ?? []).filter((id) =>
+          liveDocIds.has(id),
+        );
+        const evidence = (m.evidence ?? [])
+          .filter((ev) => liveChunkIds.has(ev.chunkId))
+          .slice(0, 8);
+        return {
+          ...m,
+          sourceDocumentIds,
+          evidence: evidence.length > 0 ? evidence : undefined,
+        };
+      })
+      .filter((m) => m.sourceDocumentIds.length > 0);
+
+    draft.graph = { nodes, edges };
+    draft.pageMentions = pageMentions;
+    draft.sourceDocumentIds = (draft.sourceDocumentIds ?? []).filter((id) =>
+      liveDocIds.has(id),
+    );
+    draft.chunkIds = (draft.chunkIds ?? []).filter((id) => liveChunkIds.has(id));
+    await this.drafts.save(draft);
+
+    this.logger.log(
+      `平台 ${platformId} 草稿孤儿清理：节点 ${beforeNodes}→${nodes.length}，边 ${beforeEdges}→${edges.length}，提及 ${beforeMentions}→${pageMentions.length}（存活文档 ${liveDocIds.size}）`,
+    );
+    return this.toDraft(draft);
   }
 
   async getDraft(platformId: string): Promise<KnowledgeGraphDraft | null> {
     const row = await this.drafts.findOne({ where: { platformId } });
     if (!row) return null;
+    return this.toDraft(row);
+  }
+
+  /**
+   * 人工合并：把 absorb 节点并入 keep（保留 keep 的 title/文案），
+   * 合并来源与证据，边端点重映射到 keep，删除 absorb。
+   */
+  async mergeNodes(
+    platformId: string,
+    keepNodeId: string,
+    absorbNodeIds: string[],
+  ): Promise<KnowledgeGraphDraft> {
+    const row = await this.drafts.findOne({ where: { platformId } });
+    if (!row) throw new NotFoundException('尚无知识草稿');
+
+    const absorbSet = new Set(
+      absorbNodeIds.filter((id) => id && id !== keepNodeId),
+    );
+    if (absorbSet.size === 0) {
+      throw new BadRequestException('请指定要并入的节点（不能与保留节点相同）');
+    }
+
+    const keep = row.graph.nodes.find((n) => n.id === keepNodeId);
+    if (!keep) throw new NotFoundException(`保留节点不存在：${keepNodeId}`);
+
+    const absorbing = row.graph.nodes.filter((n) => absorbSet.has(n.id));
+    if (absorbing.length === 0) {
+      throw new NotFoundException('未找到可并入的节点');
+    }
+
+    const aliasNotes = absorbing
+      .map((n) => n.title)
+      .filter((t) => t && t !== keep.title);
+    const evidence = [
+      ...(keep.evidence ?? []),
+      ...absorbing.flatMap((n) => n.evidence ?? []),
+    ].slice(0, 8);
+    const sourceDocumentIds = uniq([
+      ...keep.sourceDocumentIds,
+      ...absorbing.flatMap((n) => n.sourceDocumentIds),
+    ]);
+
+    const mergedKeep: KnowledgeGraphFeatureNode = {
+      ...keep,
+      confidence: Math.max(keep.confidence, ...absorbing.map((n) => n.confidence)),
+      sourceDocumentIds,
+      evidence: evidence.length ? evidence : undefined,
+      summary: (() => {
+        const base = (keep.summary || '').trim();
+        const note =
+          aliasNotes.length > 0
+            ? `亦称「${aliasNotes.join('」「')}」`
+            : '';
+        if (!note) return keep.summary;
+        if (base.includes(note)) return keep.summary;
+        return base ? `${base}（${note}）` : `（${note}）`;
+      })(),
+      // 合并后若原为 pending 保持 pending；已接受保留
+      reviewStatus: keep.reviewStatus,
+      priority:
+        keep.priority === 'P0' || absorbing.some((n) => n.priority === 'P0')
+          ? keep.priority
+          : keep.priority,
+    };
+
+    // 去掉摘要里的「疑似重复」噪声（已人工合并）
+    if (mergedKeep.summary?.includes('【疑似重复:')) {
+      mergedKeep.summary = mergedKeep.summary
+        .replace(/【疑似重复:[^】]*】\s*/g, '')
+        .trim();
+    }
+
+    const nodes = row.graph.nodes
+      .filter((n) => !absorbSet.has(n.id))
+      .map((n) => (n.id === keepNodeId ? mergedKeep : n));
+
+    const idRemap = new Map<string, string>();
+    for (const id of absorbSet) idRemap.set(id, keepNodeId);
+
+    const edges = dedupeMergedEdges(
+      row.graph.edges.map((e) => ({
+        ...e,
+        from: idRemap.get(e.from) ?? e.from,
+        to: idRemap.get(e.to) ?? e.to,
+        sourceDocumentIds: uniq([
+          ...e.sourceDocumentIds,
+          ...(absorbSet.has(e.from) || absorbSet.has(e.to)
+            ? absorbing.flatMap((n) => n.sourceDocumentIds)
+            : []),
+        ]),
+      })),
+    ).filter((e) => e.from !== e.to);
+
+    row.graph = { nodes, edges };
+    await this.drafts.save(row);
+
+    this.logger.log(
+      `平台 ${platformId} 人工合并：保留 ${keep.title}，吸收 ${absorbing
+        .map((n) => n.title)
+        .join('、')}`,
+    );
+    return this.toDraft(row);
+  }
+
+  /** 对已有草稿做近重复归并（完整稿/迭代稿交叉后的清理） */
+  async consolidateDraft(platformId: string): Promise<KnowledgeGraphDraft> {
+    // 先清掉已删文档留下的脏来源，再近重复归并
+    await this.sanitizeDraftOrphans(platformId);
+
+    const row = await this.drafts.findOne({ where: { platformId } });
+    if (!row) throw new NotFoundException('尚无知识草稿');
+
+    const before = row.graph.nodes.length;
+    const consolidated = consolidateNearDuplicates({
+      graph: row.graph,
+      pageMentions: row.pageMentions,
+    });
+    row.graph = consolidated.graph;
+    row.pageMentions = consolidated.pageMentions;
+    await this.drafts.save(row);
+
+    const after = row.graph.nodes.length;
+    this.logger.log(
+      `平台 ${platformId} 近重复整理：节点 ${before} → ${after}`,
+    );
     return this.toDraft(row);
   }
 
@@ -241,6 +589,69 @@ export class KnowledgeService {
     return this.toDraft(row);
   }
 
+  /**
+   * Agent 回源审阅：规则/LLM 补 evidence → 自动审 → 清理废弃 pageMentions。
+   * 可对已有草稿反复调用。
+   */
+  async runAgentReview(platformId: string): Promise<KnowledgeGraphDraft> {
+    const row = await this.drafts.findOne({ where: { platformId } });
+    if (!row) throw new NotFoundException('尚无知识草稿');
+    const reviewed = await this.runAutoReviewOnDraftRow(platformId, row, {
+      agentEnrich: true,
+    });
+    row.graph = reviewed.graph;
+    row.pageMentions = reviewed.pageMentions;
+    await this.drafts.save(row);
+    return this.toDraft(row);
+  }
+
+  /** 一键信任：接受全部非 P0 的 pending 节点与边（熟悉业务时的快车道） */
+  async trustNonP0Pending(platformId: string): Promise<KnowledgeGraphDraft> {
+    const row = await this.drafts.findOne({ where: { platformId } });
+    if (!row) throw new NotFoundException('尚无知识草稿');
+    const now = new Date().toISOString();
+
+    for (const n of row.graph.nodes) {
+      if (n.reviewStatus === 'pending' && n.priority !== 'P0') {
+        n.reviewStatus = 'accepted';
+        n.autoReview = {
+          autoAccepted: true,
+          ruleIds: ['trust_non_p0'],
+          reviewedAt: now,
+        };
+      }
+    }
+    const acceptedIds = new Set(
+      row.graph.nodes
+        .filter((n) => n.reviewStatus === 'accepted')
+        .map((n) => n.id),
+    );
+    for (const e of row.graph.edges) {
+      if (
+        e.reviewStatus === 'pending' &&
+        e.priority !== 'P0' &&
+        acceptedIds.has(e.from) &&
+        acceptedIds.has(e.to)
+      ) {
+        e.reviewStatus = 'accepted';
+      }
+    }
+    for (const m of row.pageMentions) {
+      if (m.reviewStatus === 'pending') {
+        m.reviewStatus = 'rejected';
+      }
+    }
+
+    row.graph = {
+      ...row.graph,
+      nodes: [...row.graph.nodes],
+      edges: [...row.graph.edges],
+    };
+    row.pageMentions = [...row.pageMentions];
+    await this.drafts.save(row);
+    return this.toDraft(row);
+  }
+
   async publish(
     platformId: string,
     publishedBy: string,
@@ -261,6 +672,9 @@ export class KnowledgeService {
     const acceptedMentions = draft.pageMentions.filter(
       (m) => m.reviewStatus === 'accepted',
     );
+
+    const { nodes: nodesWithRoutes, unmergedMentions } =
+      mergePageMentionsIntoPageRoutes(acceptedNodes, acceptedMentions);
 
     if (acceptedNodes.length === 0) {
       throw new BadRequestException('没有已接受的功能节点，无法发布');
@@ -294,9 +708,9 @@ export class KnowledgeService {
       publishedAt: publishedAt.toISOString(),
       publishedBy: publishedBy || 'agent-console',
       sourceDocumentIds: draft.sourceDocumentIds,
-      graph: { nodes: acceptedNodes, edges: acceptedEdges },
+      graph: { nodes: nodesWithRoutes, edges: acceptedEdges },
       chunks: packageChunks,
-      pageMentions: acceptedMentions,
+      pageMentions: unmergedMentions,
     };
 
     const entity = this.published.create({
@@ -322,9 +736,175 @@ export class KnowledgeService {
     return rows[0]?.package ?? null;
   }
 
-  private async runParseAndExtract(documentId: string): Promise<void> {
+  private bumpJobGeneration(documentId: string): number {
+    const next = (this.jobGeneration.get(documentId) ?? 0) + 1;
+    this.jobGeneration.set(documentId, next);
+    return next;
+  }
+
+  private isJobCurrent(documentId: string, generation: number): boolean {
+    return this.jobGeneration.get(documentId) === generation;
+  }
+
+  private docAutoRetryLimit(): number {
+    const n = Number(process.env.KNOWLEDGE_DOC_AUTO_RETRIES ?? 1);
+    return Number.isFinite(n) && n >= 0 && n <= 3 ? Math.floor(n) : 1;
+  }
+
+  private isRetryableDocError(message: string): boolean {
+    return /超时|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|fetch failed|502|503|504|429|rate limit|upstream|总时限|分块抽取失败|temporar|network/i.test(
+      message,
+    );
+  }
+
+  /**
+   * 可恢复失败时自动再跑 1 次（默认）；返回 true 表示已安排重试。
+   */
+  private async tryScheduleDocAutoRetry(
+    documentId: string,
+    reason: string,
+  ): Promise<boolean> {
+    if (!this.isRetryableDocError(reason)) return false;
+    const used = this.docAutoRetryUsed.get(documentId) ?? 0;
+    const limit = this.docAutoRetryLimit();
+    if (used >= limit) return false;
+
+    this.docAutoRetryUsed.set(documentId, used + 1);
+    const doc = await this.documents.findOne({ where: { id: documentId } });
+    if (!doc) return false;
+
+    const attempt = used + 1;
+    doc.parseStatus = 'pending';
+    doc.error = `自动重试 ${attempt}/${limit}：${reason.slice(0, 500)}`;
+    await this.documents.save(doc);
+
+    const delayMs = 2000 * attempt;
+    this.logger.warn(
+      `文档 ${documentId} 将在 ${delayMs}ms 后自动重试（${attempt}/${limit}）：${reason}`,
+    );
+    setTimeout(() => {
+      this.enqueueParseAndExtract(documentId);
+    }, delayMs);
+    return true;
+  }
+
+  /** fire-and-forget：失败可自动重试一次，否则落 failed */
+  private enqueueParseAndExtract(documentId: string): void {
+    const generation = this.bumpJobGeneration(documentId);
+    void this.runParseAndExtract(documentId, generation)
+      .then(() => {
+        this.docAutoRetryUsed.delete(documentId);
+      })
+      .catch(async (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.logger.error(`文档 ${documentId} 处理失败：${msg}`);
+        try {
+          if (await this.tryScheduleDocAutoRetry(documentId, msg)) {
+            return;
+          }
+          this.docAutoRetryUsed.delete(documentId);
+          await this.markDocumentFailed(
+            documentId,
+            msg || '处理失败（未知错误）',
+          );
+        } catch (markErr) {
+          this.logger.error(
+            `文档 ${documentId} 标记 failed 失败：${
+              markErr instanceof Error ? markErr.message : markErr
+            }`,
+          );
+        }
+      });
+  }
+
+  private async markDocumentFailed(
+    documentId: string,
+    error: string,
+  ): Promise<void> {
     const doc = await this.documents.findOne({ where: { id: documentId } });
     if (!doc) return;
+    if (doc.parseStatus === 'draft_ready') return;
+    // 已 failed 也覆盖 error，便于带上最终失败原因
+    doc.parseStatus = 'failed';
+    doc.error = error.slice(0, 2000);
+    await this.documents.save(doc);
+    await this.jobs.update(
+      {
+        documentId,
+        status: 'running' as const,
+      },
+      { status: 'failed', error: error.slice(0, 2000) },
+    );
+  }
+
+  /**
+   * 将长时间停在 pending/parsing/extracting 的文档标为 failed。
+   * 典型原因：进程重启、LLM 挂死、未捕获异常。
+   */
+  async reclaimStaleProcessingDocuments(
+    platformId?: string,
+  ): Promise<number> {
+    const staleMs = knowledgeStaleMs();
+    const cutoff = new Date(Date.now() - staleMs);
+    const rows = await this.documents.find({
+      where: {
+        parseStatus: In(['pending', 'parsing', 'extracting']),
+        updatedAt: LessThan(cutoff),
+        ...(platformId ? { platformId } : {}),
+      },
+    });
+    if (rows.length === 0) return 0;
+
+    const msg = `处理超时或中断（超过 ${Math.round(staleMs / 60000)} 分钟仍处于解析/抽取中）。可点「重处理」。`;
+    for (const row of rows) {
+      row.parseStatus = 'failed';
+      row.error = msg;
+      await this.documents.save(row);
+      await this.jobs.update(
+        { documentId: row.id, status: 'running' as const },
+        { status: 'failed', error: msg },
+      );
+      this.logger.warn(`文档 ${row.id}（${row.filename}）僵死状态已回收为 failed`);
+    }
+    return rows.length;
+  }
+
+  private async runParseAndExtract(
+    documentId: string,
+    generation: number,
+  ): Promise<void> {
+    const timeoutMs = knowledgeJobTimeoutMs();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new Error(
+            `文档处理超过总时限 ${Math.round(timeoutMs / 60000)} 分钟（解析+抽取）`,
+          ),
+        );
+      }, timeoutMs);
+    });
+    try {
+      await Promise.race([
+        this.runParseAndExtractBody(documentId, generation),
+        timeoutPromise,
+      ]);
+    } catch (err) {
+      // 超时或异常：作废本代，阻止仍在跑的 body 写回 draft_ready
+      this.bumpJobGeneration(documentId);
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async runParseAndExtractBody(
+    documentId: string,
+    generation: number,
+  ): Promise<void> {
+    const doc = await this.documents.findOne({ where: { id: documentId } });
+    if (!doc) return;
+    if (!this.isJobCurrent(documentId, generation)) return;
 
     const parseJob = await this.jobs.save(
       this.jobs.create({
@@ -387,21 +967,53 @@ export class KnowledgeService {
           text: c.text,
           order: c.order,
         }));
+        const platformCtx = await this.resolveExtractPlatform(doc.platformId);
+        const catalog = await this.buildExtractCatalog(doc.platformId);
         const extracted = await this.extractor.extractFromChunks({
           platformId: doc.platformId,
           documentId: doc.id,
           chunks: knowledgeChunks,
+          platform: platformCtx,
+          catalog,
+          documentRole: doc.documentRole ?? 'requirement',
+          extractHint: doc.extractHint?.trim() || undefined,
         });
 
-        await this.mergeDraft(doc.platformId, doc.id, extracted, savedChunks.map((c) => c.id));
+        if (!this.isJobCurrent(documentId, generation)) return;
+
+        if (extracted.succeeded === 0) {
+          const msg =
+            extracted.failureSummary ||
+            '所有分块抽取均失败（常见原因：上游 LLM 502/超时）';
+          extractJob.status = 'failed';
+          extractJob.error = msg;
+          await this.jobs.save(extractJob);
+          // 抛出以便文档级自动重试；enqueue 侧会写 failed 或改 pending 重跑
+          throw new Error(msg);
+        }
+
+        await this.mergeDraft(
+          doc.platformId,
+          doc.id,
+          extracted.bundle,
+          savedChunks.map((c) => c.id),
+        );
+
+        if (!this.isJobCurrent(documentId, generation)) return;
 
         extractJob.status = 'succeeded';
+        extractJob.error =
+          extracted.failed > 0 ? extracted.failureSummary ?? null : null;
         await this.jobs.save(extractJob);
 
         doc.parseStatus = 'draft_ready';
-        doc.error = null;
+        // 部分失败：仍可用，但 error 留下告警文案供控制台展示
+        doc.error =
+          extracted.failed > 0 ? extracted.failureSummary ?? null : null;
         await this.documents.save(doc);
+        this.docAutoRetryUsed.delete(documentId);
       } catch (err) {
+        if (!this.isJobCurrent(documentId, generation)) throw err;
         const msg = err instanceof Error ? err.message : String(err);
         extractJob.status = 'failed';
         extractJob.error = msg;
@@ -409,8 +1021,10 @@ export class KnowledgeService {
         doc.parseStatus = 'failed';
         doc.error = msg;
         await this.documents.save(doc);
+        throw err;
       }
     } catch (err) {
+      if (!this.isJobCurrent(documentId, generation)) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       parseJob.status = 'failed';
       parseJob.error = msg;
@@ -418,6 +1032,7 @@ export class KnowledgeService {
       doc.parseStatus = 'failed';
       doc.error = msg;
       await this.documents.save(doc);
+      throw err;
     }
   }
 
@@ -452,7 +1067,65 @@ export class KnowledgeService {
       row.sourceDocumentIds = uniq([...row.sourceDocumentIds, documentId]);
       row.chunkIds = uniq([...row.chunkIds, ...newChunkIds]);
     }
+    const reviewed = await this.runAutoReviewOnDraftRow(platformId, row, {
+      agentEnrich: true,
+    });
+    row.graph = reviewed.graph;
+    row.pageMentions = reviewed.pageMentions;
     await this.drafts.save(row);
+  }
+
+  private async runAutoReviewOnDraftRow(
+    platformId: string,
+    row: KnowledgeGraphDraftEntity,
+    options?: { agentEnrich?: boolean },
+  ): Promise<KnowledgeGraphDraft> {
+    const chunkRows = await this.chunks.find({ where: { platformId } });
+    const chunksById = new Map<string, KnowledgeChunk>(
+      chunkRows.map((c) => [
+        c.id,
+        {
+          id: c.id,
+          documentId: c.documentId,
+          headingPath: c.headingPath,
+          text: c.text,
+          order: c.order,
+        },
+      ]),
+    );
+
+    const docRows = await this.documents.find({ where: { platformId } });
+    const roleByDocId = new Map<string, KnowledgeDocumentRole>();
+    for (const d of docRows) {
+      roleByDocId.set(d.id, d.documentRole ?? 'requirement');
+    }
+
+    let draft: KnowledgeGraphDraft = {
+      platformId: row.platformId,
+      updatedAt: row.updatedAt?.toISOString() ?? new Date().toISOString(),
+      sourceDocumentIds: row.sourceDocumentIds,
+      graph: row.graph,
+      pageMentions: row.pageMentions,
+      chunkIds: row.chunkIds,
+    };
+
+    if (options?.agentEnrich !== false) {
+      draft = enrichEvidenceBySearch(draft, chunksById);
+      try {
+        draft = await enrichEvidenceByLlm({
+          draft,
+          chunksById,
+          openai: this.openai,
+          maxCalls: Number(process.env.KNOWLEDGE_AGENT_REVIEW_LLM_MAX ?? 12),
+        });
+      } catch (err) {
+        this.logger.warn(
+          `Agent LLM 回源跳过：${err instanceof Error ? err.message : err}`,
+        );
+      }
+    }
+
+    return applyAutoReview({ draft, chunksById, roleByDocId });
   }
 
   private async requireDocument(
@@ -466,11 +1139,72 @@ export class KnowledgeService {
     return row;
   }
 
+  /** 读出时修复历史乱码文件名并写回 */
+  private async maybeRepairFilename(
+    row: KnowledgeDocumentEntity,
+  ): Promise<void> {
+    const fixed = decodeUploadFilename(row.filename);
+    if (fixed !== row.filename) {
+      row.filename = fixed;
+      await this.documents.save(row);
+    }
+  }
+
+  private async resolveExtractPlatform(
+    platformId: string,
+  ): Promise<ExtractPlatformContext> {
+    const platform = await this.platforms.get(platformId);
+    if (platform) {
+      return {
+        id: platform.id,
+        name: platform.name,
+        description: platform.description,
+        baseUrl: platform.baseUrl,
+      };
+    }
+    this.logger.warn(
+      `平台 ${platformId} 台账缺失，抽取将仅使用 platformId 作为名称`,
+    );
+    return { id: platformId, name: platformId };
+  }
+
+  private async buildExtractCatalog(
+    platformId: string,
+  ): Promise<ExtractCatalogEntry[]> {
+    const draft = await this.drafts.findOne({ where: { platformId } });
+    if (!draft?.graph?.nodes?.length) return [];
+
+    const kindRank = (k?: string) => {
+      const kk = k ?? 'feature';
+      return kk === 'module' ? 0 : kk === 'page' ? 1 : 2;
+    };
+
+    const nodes = draft.graph.nodes
+      .filter((n) => n.reviewStatus !== 'rejected')
+      .slice()
+      .sort((a, b) => {
+        const rank = (s: string) =>
+          s === 'accepted' ? 2 : s === 'pending' ? 1 : 0;
+        return (
+          kindRank(a.kind) - kindRank(b.kind) ||
+          rank(b.reviewStatus) - rank(a.reviewStatus) ||
+          b.confidence - a.confidence
+        );
+      });
+
+    return nodes.slice(0, 80).map((n) => ({
+      featureId: n.featureId,
+      title: n.title,
+      kind: n.kind ?? 'feature',
+    }));
+  }
+
   private toDocMeta(row: KnowledgeDocumentEntity): KnowledgeDocumentMeta {
+    const hint = row.extractHint?.trim();
     return {
       id: row.id,
       platformId: row.platformId,
-      filename: row.filename,
+      filename: decodeUploadFilename(row.filename),
       mime: row.mime,
       sizeBytes: row.sizeBytes,
       sourceKind: row.sourceKind,
@@ -478,6 +1212,8 @@ export class KnowledgeService {
       error: row.error ?? undefined,
       uploadedAt: row.uploadedAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
+      documentRole: row.documentRole ?? 'requirement',
+      ...(hint ? { extractHint: hint } : {}),
     };
   }
 
@@ -493,6 +1229,39 @@ export class KnowledgeService {
   }
 }
 
+function normalizeExtractHint(raw?: string | null): string | null {
+  if (raw == null) return null;
+  const t = String(raw).trim();
+  return t ? t.slice(0, 4000) : null;
+}
+
 function uniq(values: string[]): string[] {
   return [...new Set(values)];
+}
+
+function dedupeMergedEdges(
+  edges: KnowledgeGraphEdge[],
+): KnowledgeGraphEdge[] {
+  const seen = new Map<string, KnowledgeGraphEdge>();
+  for (const e of edges) {
+    const key = `${e.from}|${e.rel}|${e.to}`;
+    const prev = seen.get(key);
+    if (!prev || e.confidence > prev.confidence) {
+      seen.set(key, {
+        ...e,
+        sourceDocumentIds: uniq([
+          ...(prev?.sourceDocumentIds ?? []),
+          ...e.sourceDocumentIds,
+        ]),
+        evidence: [...(prev?.evidence ?? []), ...(e.evidence ?? [])].slice(
+          0,
+          8,
+        ),
+      });
+    }
+  }
+  return [...seen.values()].map((e) => ({
+    ...e,
+    evidence: e.evidence && e.evidence.length > 0 ? e.evidence : undefined,
+  }));
 }
