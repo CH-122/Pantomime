@@ -1007,6 +1007,9 @@ export class KnowledgeService implements OnModuleInit {
         await this.jobs.save(extractJob);
 
         doc.parseStatus = 'draft_ready';
+        // 记录本次抽取实际使用的类型/提示词，供 needsReextract 比对
+        doc.extractedDocumentRole = doc.documentRole ?? 'requirement';
+        doc.extractedExtractHint = normalizeExtractHint(doc.extractHint);
         // 部分失败：仍可用，但 error 留下告警文案供控制台展示
         doc.error =
           extracted.failed > 0 ? extracted.failureSummary ?? null : null;
@@ -1201,6 +1204,7 @@ export class KnowledgeService implements OnModuleInit {
 
   private toDocMeta(row: KnowledgeDocumentEntity): KnowledgeDocumentMeta {
     const hint = row.extractHint?.trim();
+    const needsReextract = computeNeedsReextract(row);
     return {
       id: row.id,
       platformId: row.platformId,
@@ -1214,6 +1218,7 @@ export class KnowledgeService implements OnModuleInit {
       updatedAt: row.updatedAt.toISOString(),
       documentRole: row.documentRole ?? 'requirement',
       ...(hint ? { extractHint: hint } : {}),
+      ...(needsReextract ? { needsReextract: true } : {}),
     };
   }
 
@@ -1233,6 +1238,19 @@ function normalizeExtractHint(raw?: string | null): string | null {
   if (raw == null) return null;
   const t = String(raw).trim();
   return t ? t.slice(0, 4000) : null;
+}
+
+function hintKey(raw?: string | null): string {
+  return normalizeExtractHint(raw) ?? '';
+}
+
+/** draft_ready 且已有抽取快照时，当前类型/提示词与快照不一致 → 待重抽 */
+function computeNeedsReextract(row: KnowledgeDocumentEntity): boolean {
+  if (row.parseStatus !== 'draft_ready') return false;
+  if (row.extractedDocumentRole == null) return false;
+  const currentRole = row.documentRole ?? 'requirement';
+  if (currentRole !== row.extractedDocumentRole) return true;
+  return hintKey(row.extractHint) !== hintKey(row.extractedExtractHint);
 }
 
 function uniq(values: string[]): string[] {

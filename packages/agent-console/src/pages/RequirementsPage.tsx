@@ -846,14 +846,21 @@ export function RequirementsPage({ system }: { system: ConnectedSystem }) {
       title: '状态',
       dataIndex: 'parseStatus',
       key: 'parseStatus',
-      width: 160,
+      width: 200,
       render: (status: string, row: KnowledgeDocumentMeta) => (
         <Space direction="vertical" size={0}>
-          <Tag color={statusColor(status, Boolean(row.error))}>
-            {status === 'draft_ready' && row.error
-              ? '部分就绪'
-              : (PARSE_STATUS_LABEL[status] ?? status)}
-          </Tag>
+          <Space size={4} wrap>
+            <Tag color={statusColor(status, Boolean(row.error))}>
+              {status === 'draft_ready' && row.error
+                ? '部分就绪'
+                : (PARSE_STATUS_LABEL[status] ?? status)}
+            </Tag>
+            {row.needsReextract ? (
+              <Tooltip title="类型或抽取提示已变更，需手动重处理才会按新参数抽取">
+                <Tag color="warning">待抽取</Tag>
+              </Tooltip>
+            ) : null}
+          </Space>
           {row.error ? (
             <Typography.Text type="danger" className="text-12px!">
               {row.error}

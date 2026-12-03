@@ -14,6 +14,9 @@ CREATE TABLE IF NOT EXISTS knowledge_documents (
   "documentRole"  varchar(16) NULL DEFAULT 'requirement',
   -- 可选抽取提示词；空表示无
   "extractHint"   text NULL,
+  -- 上次成功抽取时使用的角色/提示词快照（用于 needsReextract）
+  "extractedDocumentRole" varchar(16) NULL,
+  "extractedExtractHint"  text NULL,
   "parseStatus"   varchar(32) NOT NULL DEFAULT 'pending',
   "parsedText"    text NULL,
   error           text NULL,
@@ -29,6 +32,7 @@ COMMENT ON TABLE knowledge_documents IS '知识库上传文档元数据与解析
 -- 存量库（按需执行）：
 -- ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS "documentRole" varchar(16) NULL DEFAULT 'requirement';
 -- ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS "extractHint" text NULL;
+-- 抽取参数快照见 006_knowledge_extract_snapshot.sql
 
 CREATE TABLE IF NOT EXISTS knowledge_chunks (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),

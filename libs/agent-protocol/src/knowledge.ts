@@ -48,6 +48,11 @@ export interface KnowledgeDocumentMeta {
   documentRole?: KnowledgeDocumentRole;
   /** 可选抽取附加说明；空/缺省表示无 */
   extractHint?: string;
+  /**
+   * 当前类型/提示词相对上次成功抽取已变，且仍为 draft_ready。
+   * 由服务端根据抽取快照计算；客户端只读。
+   */
+  needsReextract?: boolean;
 }
 
 export type KnowledgeNodeKind = 'module' | 'page' | 'feature';

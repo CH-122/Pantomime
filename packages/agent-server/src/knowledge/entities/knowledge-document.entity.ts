@@ -40,6 +40,14 @@ export class KnowledgeDocumentEntity {
   @Column({ type: 'text', nullable: true })
   extractHint!: string | null;
 
+  /** 上次成功抽取使用的角色；null 表示尚无成功抽取快照 */
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  extractedDocumentRole!: KnowledgeDocumentRole | null;
+
+  /** 上次成功抽取使用的提示词；null/空与当前 extractHint 比较时按空串 */
+  @Column({ type: 'text', nullable: true })
+  extractedExtractHint!: string | null;
+
   @Column({ type: 'varchar', length: 32, default: 'pending' })
   parseStatus!: KnowledgeDocumentMeta['parseStatus'];
 
