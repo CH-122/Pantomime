@@ -3,6 +3,7 @@ import type {
   AgentAct,
   ChatRequest,
   ChatResponse,
+  KnowledgeAgentProjection,
   PublishedManifest,
   RuntimeDecision,
   Sensitivity,
@@ -185,6 +186,7 @@ export class LlmService {
     request: ChatRequest,
     published: PublishedManifest | null,
     intent: RouteIntent,
+    iaNavPrior?: KnowledgeAgentProjection | null,
   ): Promise<LlmDecideResult> {
     const resolvedSnap = await resolveRequestSnapshot(this.kv, request);
     if (resolvedSnap) {
@@ -239,6 +241,7 @@ export class LlmService {
             intent,
             conversation,
             snapshotProj,
+            iaNavPrior ?? null,
           ),
         },
       ],

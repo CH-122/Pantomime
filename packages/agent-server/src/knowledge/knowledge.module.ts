@@ -34,6 +34,6 @@ import { KnowledgeController } from './knowledge.controller';
     KnowledgePlanService,
     KnowledgeService,
   ],
-  exports: [KnowledgeService],
+  exports: [KnowledgeService, KnowledgePlanService],
 })
 export class KnowledgeModule {}

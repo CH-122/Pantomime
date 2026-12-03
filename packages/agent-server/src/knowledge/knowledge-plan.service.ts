@@ -11,6 +11,7 @@ import type {
   KnowledgePlanIntent,
   KnowledgePlanResult,
   KnowledgePlanStep,
+  PlatformKnowledgePackage,
 } from '@pantomime/agent-protocol';
 import { OpenAiClient } from '../llm/openai.client';
 import { KnowledgeGraphDraftEntity } from './entities/knowledge-graph-draft.entity';
@@ -18,10 +19,20 @@ import { KnowledgeGraphDraftEntity } from './entities/knowledge-graph-draft.enti
 const ENTRY_MAX_DEPTH = 3;
 const PREREQ_EXPAND_DEPTH = 2;
 
+export interface KnowledgePlanOptions {
+  /**
+   * 允许在规则未命中时用 LLM 匹配。
+   * Runtime 闭环内（turn>0）可关，降低延迟与费用。
+   */
+  allowLlmMatch?: boolean;
+  /** 空消息时的提示（Console 试规划 vs Runtime） */
+  emptyMessageHint?: string;
+}
+
 /**
- * 基于 Draft 的干跑规划：意图分流 → 匹配功能 → 抽参数 → 按关系排出步骤。
+ * 基于 Draft / 已发布包的规划：意图分流 → 匹配功能 → 抽参数 → 按关系排出步骤。
  * 匹配 / 意图：规则优先，不确定或失败且已配置 OPENAI_API_KEY 时用 LLM 兜底。
- * 不含宿主 Snapshot / act。
+ * 不含宿主 Snapshot / act（Runtime 另注入投影后再结合 Snapshot 决策）。
  */
 @Injectable()
 export class KnowledgePlanService {
@@ -34,23 +45,52 @@ export class KnowledgePlanService {
   ) {}
 
   async plan(platformId: string, message: string): Promise<KnowledgePlanResult> {
-    const raw = String(message || '').trim();
-    if (!raw) {
-      return emptyResult(platformId, '', 'operate', [
-        '请输入要验证的意图，例如「加入 1111 课程」或「工作台有哪些模块」',
-      ]);
-    }
-
     const row = await this.drafts.findOne({ where: { platformId } });
     if (!row) {
       throw new NotFoundException('尚无知识草稿，请先上传并抽取文档');
     }
+    return this.planFromDraft(platformId, message, usableDraft(row));
+  }
 
-    const draft = usableDraft(row);
+  /** Runtime：对已发布包做同款规划（无 Draft 依赖） */
+  async planPublished(
+    pkg: PlatformKnowledgePackage,
+    message: string,
+    options: KnowledgePlanOptions = {},
+  ): Promise<KnowledgePlanResult> {
+    const draft: KnowledgeGraphDraft = {
+      platformId: pkg.platformId,
+      updatedAt: pkg.publishedAt,
+      sourceDocumentIds: pkg.sourceDocumentIds,
+      graph: pkg.graph,
+      pageMentions: pkg.pageMentions,
+      chunkIds: pkg.chunks.map((c) => c.id),
+    };
+    return this.planFromDraft(pkg.platformId, message, draft, {
+      allowLlmMatch: options.allowLlmMatch ?? true,
+      emptyMessageHint: options.emptyMessageHint ?? '缺少用户目标，无法匹配知识节点',
+    });
+  }
+
+  async planFromDraft(
+    platformId: string,
+    message: string,
+    draft: KnowledgeGraphDraft,
+    options: KnowledgePlanOptions = {},
+  ): Promise<KnowledgePlanResult> {
+    const allowLlmMatch = options.allowLlmMatch !== false;
+    const raw = String(message || '').trim();
+    if (!raw) {
+      return emptyResult(platformId, '', 'operate', [
+        options.emptyMessageHint ??
+          '请输入要验证的意图，例如「加入 1111 课程」或「工作台有哪些模块」',
+      ]);
+    }
+
     const warnings: string[] = [];
     if (draft.graph.nodes.length === 0) {
       return emptyResult(platformId, raw, 'operate', [
-        '草稿中没有可用功能（可能均已拒绝或尚未抽取）',
+        '知识图中没有可用功能（可能均已拒绝或尚未抽取）',
       ]);
     }
 
@@ -59,7 +99,7 @@ export class KnowledgePlanService {
     let matched = pickFeature(raw, draft.graph.nodes, draft.graph.edges, intent);
     let matchVia: 'rules' | 'llm' | null = matched ? 'rules' : null;
 
-    if (!matched && this.openai.isConfigured()) {
+    if (!matched && allowLlmMatch && this.openai.isConfigured()) {
       try {
         matched = await this.pickFeatureByLlm(
           raw,
@@ -76,6 +116,8 @@ export class KnowledgePlanService {
       warnings.push(
         '当前未配置 OPENAI_API_KEY，试规划仅用规则匹配；配置后可对自然语言意图做语义匹配',
       );
+    } else if (!matched && !allowLlmMatch) {
+      warnings.push('本轮跳过知识语义匹配（规则未命中）');
     }
 
     if (matched && intent === 'list') {

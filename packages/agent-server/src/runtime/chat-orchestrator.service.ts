@@ -2,10 +2,14 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import type {
   ChatRequest,
   ChatResponse,
+  KnowledgeAgentProjection,
   PublishedManifest,
 } from '@pantomime/agent-protocol';
 import { generateText } from 'ai';
 import { ManifestService } from '../governance/manifest.service';
+import { buildKnowledgeAgentProjection } from '../knowledge/build-agent-projection';
+import { KnowledgePlanService } from '../knowledge/knowledge-plan.service';
+import { KnowledgeService } from '../knowledge/knowledge.service';
 import { AiSdkProvider } from '../llm/ai-sdk.provider';
 import {
   buildAnswerSystemPrompt,
@@ -56,6 +60,8 @@ export class ChatOrchestrator {
 
   constructor(
     private readonly manifests: ManifestService,
+    private readonly knowledge: KnowledgeService,
+    private readonly knowledgePlan: KnowledgePlanService,
     private readonly llm: LlmService,
     private readonly aiSdk: AiSdkProvider,
     @Inject(KV_STORE) private readonly kv: KvStore,
@@ -125,10 +131,14 @@ export class ChatOrchestrator {
 
     if (routed.intent === 'describe_page' || routed.intent === 'chat') {
       hooks.onPhase?.('generate', '正在生成回答…');
+      const iaNavPrior = await this.loadIaNavPrior(body, {
+        allowLlmMatch: routed.intent === 'chat',
+      });
       const response = await this.answerQuestion(
         body,
         routed.intent,
         hooks.streamAnswer,
+        iaNavPrior,
       );
       hooks.onPhase?.('done', '完成');
       return {
@@ -139,10 +149,23 @@ export class ChatOrchestrator {
     }
 
     hooks.onPhase?.('decide', '正在规划下一步操作…');
+    const turn = body.context?.loop?.turn ?? 0;
+    const iaNavPrior = await this.loadIaNavPrior(body, {
+      allowLlmMatch: turn === 0,
+    });
+    if (iaNavPrior) {
+      hooks.onPhase?.(
+        'knowledge',
+        iaNavPrior.matchedTitle
+          ? `已加载平台知识先验：${iaNavPrior.matchedTitle}`
+          : '已加载平台知识先验',
+      );
+    }
     const { response, intent } = await this.llm.decideAct(
       body,
       published,
       routed.intent,
+      iaNavPrior,
     );
     const finalRouted: RouteResult = { ...routed, intent };
     hooks.onIntent?.(finalRouted);
@@ -159,6 +182,7 @@ export class ChatOrchestrator {
     body: ChatRequest,
     intent: 'describe_page' | 'chat',
     streamAnswer?: ChatOrchestrateHooks['streamAnswer'],
+    iaNavPrior?: KnowledgeAgentProjection | null,
   ): Promise<ChatResponse> {
     const inLoop = isActLoopRequest(body);
     const conversation = inLoop
@@ -171,7 +195,12 @@ export class ChatOrchestrator {
       { platformId: body.platformId, sessionId: body.sessionId },
     );
     const system = buildAnswerSystemPrompt(intent);
-    const prompt = buildAnswerUserPrompt(body, conversation, snapshot);
+    const prompt = buildAnswerUserPrompt(
+      body,
+      conversation,
+      snapshot,
+      iaNavPrior,
+    );
     const temperature = 0.3;
 
     const fullText = streamAnswer
@@ -214,5 +243,37 @@ export class ChatOrchestrator {
     hooks.onPhase?.('reply', '正在输出结果…');
     hooks.onPhase?.('done', '完成');
     return { response, routed: rulesRoute, engine: tag };
+  }
+
+  /**
+   * 加载已发布 IA → 试规划同款匹配 → Runtime 投影。
+   * 无发布包 / 匹配失败时返回 null，不阻断决策。
+   */
+  private async loadIaNavPrior(
+    body: ChatRequest,
+    options: { allowLlmMatch: boolean },
+  ): Promise<KnowledgeAgentProjection | null> {
+    try {
+      const pkg = await this.knowledge.getPublished(body.platformId);
+      if (!pkg?.graph?.nodes?.length) return null;
+
+      const plan = await this.knowledgePlan.planPublished(
+        pkg,
+        body.message || '',
+        { allowLlmMatch: options.allowLlmMatch },
+      );
+      if (!plan.matched) return null;
+
+      const currentRoute =
+        body.context?.currentRoute ?? body.context?.snapshot?.route ?? null;
+      return buildKnowledgeAgentProjection(pkg, plan, currentRoute);
+    } catch (err) {
+      this.logger.warn(
+        `加载平台知识先验失败：${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return null;
+    }
   }
 }

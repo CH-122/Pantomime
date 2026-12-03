@@ -1,5 +1,6 @@
 import type {
   ChatRequest,
+  KnowledgeAgentProjection,
   ManifestFeature,
   PublishedManifest,
 } from '@pantomime/agent-protocol';
@@ -20,6 +21,15 @@ export function buildActSystemPrompt(intent: RouteIntent): string {
 请结合当前页 a11y 快照与对话上下文决策，但快照不完整、不可作为唯一依据。
 若有 conversation 文本，用它理解指代、省略参数与「继续/就这个」类追问；操作闭环中以 goal + args + loop 为准。
 snapshot.tree 为缩进文本 a11y 树（见 treeFmt）：2 空格缩进表示父子；行格式 role "name" #uid [clk|hov|val=|st=|cat=|lv=]。act.uid 必须抄自 # 后面的标识（不要带 # 号）；regions 同理。
+
+双通道（必须遵守）：
+- iaNavPrior（若有）：来自已发布站点 IA 图谱，只作【粗导航 / 目标能力 / 弱路由 hint / 依据】。
+- snapshot：当页可操作真相。【所有 click/fill/hover 的 uid 只能来自 snapshot】；图谱节点不能当成 uid。
+- 冲突时：以 snapshot 为准执行；不要点图谱里有、树上没有的控件。可在 reply 说明「文档写在某处，当前页未见入口」。
+- hintedPath / entryHints.routePath 为弱提示（未必已 grounding）。不在目标路由时：优先在树里点菜单/侧栏/链接靠近该路径或目标标题；仅当宿主支持且路径可信时可用 act.navigate（route 必须抄自先验，禁止臆造）。
+- onTargetRoute=true 或已在目标相关页：停止跨页绕路，就地用 tree 完成目标。
+- 无 iaNavPrior：仅用 goal + snapshot + knownFeatures（若有）探索。
+
 策略：先探索（导航/悬停/进相关区），改数据前才卡不确定。新增≠编辑；找不到匹配入口经探索后再问。若宿主注册了业务动作且参数齐全可用 hostInvoke；否则用页面控件探索执行。
 
 意图对照：
@@ -30,7 +40,7 @@ snapshot.tree 为缩进文本 a11y 树（见 treeFmt）：2 空格缩进表示�
 5) unknown → ask 或 answer。
 
 原则（跨宿主通用，禁止依赖某一业务站点的固定词表）：
-- 用 goal 的语义选控件：目标词不必等于按钮文案；从 snapshot 结构判断相关入口。
+- 用 goal 的语义选控件：目标词不必等于按钮文案；从 snapshot 结构判断相关入口；iaNavPrior.matchedTitle / steps 只辅助对齐语义。
 - 先探索再放弃：点菜单/卡片/Tab/标题、hover 揭开；禁止第一步就 ask「找不到」。
 - 已在目标相关页：优先就地编辑/填写，不要无关绕路。
 - 改数据前：目标不唯一或参数不足 → ask；禁止「差不多」硬改。
@@ -83,6 +93,7 @@ export function buildActUserPayload(
   intent: RouteIntent,
   compact?: CompactConversation,
   snapshotProj?: Record<string, unknown> | null,
+  iaNavPrior?: KnowledgeAgentProjection | null,
 ): string {
   const enabled =
     published?.features.filter((f) => f.enabled).map(summarizeFeature) ?? [];
@@ -115,6 +126,22 @@ export function buildActUserPayload(
     },
     snapshot: snapshotProj ?? null,
     knownFeatures: enabled,
+    iaNavPrior: iaNavPrior
+      ? {
+          version: iaNavPrior.version,
+          planIntent: iaNavPrior.planIntent,
+          matchedFeatureId: iaNavPrior.matchedFeatureId,
+          matchedTitle: iaNavPrior.matchedTitle,
+          onTargetRoute: iaNavPrior.onTargetRoute,
+          steps: iaNavPrior.steps,
+          entryHints: iaNavPrior.entryHints,
+          features: iaNavPrior.features,
+          warnings: iaNavPrior.warnings,
+        }
+      : null,
+    iaNavPriorHint: iaNavPrior
+      ? 'iaNavPrior 仅粗导航与依据；act.uid 必须来自 snapshot。'
+      : '无平台 IA 先验；仅用 snapshot 与 knownFeatures。',
   };
 
   return JSON.stringify(payload);

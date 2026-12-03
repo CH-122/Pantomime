@@ -177,7 +177,7 @@ export interface KnowledgeFeatureGraph {
 
 /**
  * 已发布平台知识包（正式版）。
- * Runtime 三期只读消费；本期仅治理台读写。
+ * Runtime 可读消费（IA 粗导航先验）；治理台负责生产与发布。
  */
 export interface PlatformKnowledgePackage {
   platformId: string;
@@ -265,10 +265,19 @@ export interface KnowledgePlanResult {
   dryRun: true;
 }
 
-/** 未来 Runtime 只读投影（本期定义、不调用） */
+/**
+ * Runtime 只读投影：IA 粗导航 / 回答依据。
+ * 执行层仍以 PageSnapshot 为准；本结构不得替代 act.uid。
+ */
 export interface KnowledgeAgentProjection {
   platformId: string;
   version: string;
+  /** 与试规划一致：清单 vs 操作路径 */
+  planIntent?: KnowledgePlanIntent;
+  matchedFeatureId?: string;
+  matchedTitle?: string;
+  /** 当前 route 与 hintedPath 弱对齐时为 true */
+  onTargetRoute?: boolean;
   features: Array<{
     featureId: string;
     title: string;
@@ -282,11 +291,20 @@ export interface KnowledgeAgentProjection {
     routePath?: string;
     verified: boolean;
   }>;
+  /** 压缩后的规划步骤（entry → … → action） */
+  steps?: Array<{
+    order: number;
+    kind: KnowledgePlanStepKind;
+    featureId: string;
+    title: string;
+    note?: string;
+  }>;
   answerSnippets: Array<{
     featureId?: string;
     chunkId: string;
     quote: string;
   }>;
+  warnings?: string[];
 }
 
 export type KnowledgeJobType = 'parse' | 'extract';
