@@ -26,9 +26,9 @@ snapshot.tree 为缩进文本 a11y 树（见 treeFmt）：2 空格缩进表示�
 - 冲突时：以 snapshot 为准执行；树上没有的入口不要硬点。可在 reply 说明「当前页未见该入口」。
 - entryHints / hintedPath：仅用于还没到目标页时的菜单/侧栏/链接导航；禁止把页内功能名当成「再打开一个页面」。已偏离目标路由时，可按已冻结的 entryHints / hintedPath 回收，不要换新的功能名。
 - pageFeatureTitles：只说明「这页大概有这些能力」，用于排除明显无关区；真正要点的控件必须在 snapshot 里按名称/结构选。
-- onTargetRoute=false（或尚无 pageNav 且明显要先去某模块/页面）：【第一步必须是导航】action=navigate；uid 取入口 link/button（可带 entryHints.routePath 到 route）；description 写「进入××」。到目标页之前不要做筛选/填写等页内操作。
-- onTargetRoute=true：导航已完成。用 snapshot 找名称接近 targetControlHint / matchedTitle 的 button/link；【禁止】用搜索框、筛选、排序冒充业务入口（除非 goal 本身是搜索/筛选）。此后的筛选/点击用 click/fill，不要再用 navigate 冒充。
-- routeHintMatched=true 且 onTargetRoute=false：路径仅弱相似，继续导航，禁止报完成。
+- onTargetRoute=false 且 onTargetForm≠true（或尚无 pageNav 且明显要先去某模块/页面）：【第一步必须是导航】action=navigate；uid 取入口 link/button（可带 entryHints.routePath 到 route）；description 写「进入××」。到目标页之前不要做筛选/填写等页内操作。
+- onTargetRoute=true 或 onTargetForm=true：【已到达】导航完成或创建/编辑表单已打开（含同路由弹层）。禁止再 navigate，禁止再点列表上的「创建/新增/打开」入口或返回列表。优先 fill 可见表单；缺名称/选项/金额等参数时立刻 type=ask（不要再探索入口）。用 snapshot 找名称接近 targetControlHint / matchedTitle 的 button/link；【禁止】用搜索框、筛选、排序冒充业务入口（除非 goal 本身是搜索/筛选）。
+- routeHintMatched=true 且 onTargetRoute=false 且 onTargetForm≠true：路径仅弱相似，继续导航，禁止报完成。
 - 无 pageNav：仅用 goal + snapshot 探索；若 goal 要先去另一模块，同样先 navigate 入口再页内操作。
 - loop.history 里已经 click/hover 成功过的 uid：禁止再点同一 uid；须换其它控件、hover 揭开，或 ask。
 - 完成判定：click 提交/保存后若 loop 最近一步 status 为 issued，或页面仍有校验错误，不得 type=done；应继续处理错误或 ask 确认结果。done 仅在有成功证据（提示/列表变化等）时使用。

@@ -7,7 +7,7 @@ export type RouteIntent =
   | 'describe_page' // 当前页有什么、有哪些内容/按钮
   | 'operate' // 代操作：点击、填写、提交等
   | 'navigate' // 打开/跳转某页
-  | 'chat' // 闲聊或与页面无关
+  | 'chat' // 闲聊、平台整体能力，或与当前页无关
   | 'unknown';
 
 export interface RouteResult {
@@ -56,6 +56,15 @@ export function routeIntentByRules(message: string): RouteResult {
     };
   }
 
+  if (isPlatformCapabilityChat(text)) {
+    return {
+      intent: 'chat',
+      confidence: 0.7,
+      reason: '规则：询问平台/产品整体能力',
+      source: 'rules',
+    };
+  }
+
   if (isNavigate(text)) {
     return {
       intent: 'navigate',
@@ -94,12 +103,28 @@ export function routeIntentByRules(message: string): RouteResult {
 /** @deprecated 使用 routeIntentByRules；保留别名避免旧引用 */
 export const routeIntent = routeIntentByRules;
 
+/** 平台/产品整体能力概览（非本页巡检） */
+function isPlatformCapabilityChat(text: string): boolean {
+  if (/(当前|这个|该|本)(页面|页|界面)/.test(text)) return false;
+  return (
+    /(平台|产品|系统|网站).{0,12}(有哪些|有什么|具备|能做).{0,12}(功能|能力|什么)/.test(
+      text,
+    ) ||
+    /(有哪些|有什么|具备).{0,8}(功能|能力).{0,12}(平台|产品|系统)/.test(
+      text,
+    ) ||
+    /(这个|该|本)?平台.{0,8}(功能|能力|能做什么)/.test(text)
+  );
+}
+
 function isDescribePage(text: string): boolean {
+  // 平台/产品整体能力概览 → 交给 chat，勿当本页巡检
+  if (isPlatformCapabilityChat(text)) return false;
   const patterns = [
     /当前(页面|页|界面)?(上|里|中)?(有什么|有哪些|是什么|什么内容|什么功能)/,
     /(这个|该|本)(页面|页|界面)(上|里|中)?(有什么|有哪些|是什么)/,
     /(页面|界面)(上|里)?(有哪些|有什么)(按钮|控件|入口|功能|内容|操作)/,
-    /(有哪些|有什么)(按钮|控件|可操作|能点|内容)/,
+    /(有哪些|有什么)(按钮|控件|可操作|能点)/,
     /(描述|介绍|看看|看一下|讲讲).{0,8}(页面|界面|当前页)/,
     /(页面|界面).{0,8}(描述|介绍|概况|摘要)/,
     /what('?s| is) on (this|the) page/i,

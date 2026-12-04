@@ -85,12 +85,19 @@ const WELCOME_TEXT =
 /** 卸载 / 新开闭环时递增，作废仍在跑的旧 runActLoop */
 let actLoopGeneration = 0;
 
+interface AskChoice {
+  id: string;
+  label: string;
+}
+
 interface ChatMessage {
   id: string;
   role: 'user' | 'bot' | 'system' | 'activity';
   text: string;
   /** activity：工具短名，如 click / scan / hover */
   tool?: string;
+  /** ask 结构化选项（如规划路径 / 协助操作） */
+  choices?: AskChoice[];
 }
 
 export interface WidgetPosition {
@@ -126,6 +133,11 @@ const FAB_SIZE = 52;
 const VIEW_MARGIN = 8;
 const FAB_DEFAULT_INSET = 20;
 const DRAG_THRESHOLD = 5;
+/** 与 styles.css `.agent-widget` 宽度上限一致 */
+const PANEL_WIDTH = 380;
+/** 面板理想高度上限；实际还会被可用视口裁切 */
+const PANEL_MAX_HEIGHT = 560;
+const PANEL_MIN_HEIGHT = 160;
 const STORAGE_PREFIX = 'pantomime-agent-widget-pos';
 
 function newId() {
@@ -149,11 +161,28 @@ function clampPos(
   };
 }
 
+/** 底边锚定：可用高度 = 视口顶边距到面板底边之间 */
+function panelMaxHeightFromBottom(bottomInset: number): number {
+  const available = window.innerHeight - bottomInset - VIEW_MARGIN;
+  return Math.min(PANEL_MAX_HEIGHT, Math.max(PANEL_MIN_HEIGHT, available));
+}
+
+/** left/top 自由定位：整板须落在视口上下 margin 内 */
+function panelMaxHeightForXy(): number {
+  return Math.min(
+    PANEL_MAX_HEIGHT,
+    Math.max(PANEL_MIN_HEIGHT, window.innerHeight - VIEW_MARGIN * 2),
+  );
+}
+
 /** 与 CSS 一致的面板占位尺寸，禁止用 FAB 的 52px 去估算 */
 function estimatePanelSize() {
   return {
-    width: Math.min(360, Math.max(160, window.innerWidth - VIEW_MARGIN * 2)),
-    height: Math.min(520, Math.max(240, window.innerHeight - VIEW_MARGIN * 2)),
+    width: Math.min(
+      PANEL_WIDTH,
+      Math.max(160, window.innerWidth - VIEW_MARGIN * 2),
+    ),
+    height: panelMaxHeightForXy(),
   };
 }
 
@@ -177,7 +206,10 @@ function snapFabToEdge(pos: WidgetPosition): WidgetPosition {
   };
 }
 
-/** 面板用 bottom/right 贴 FAB 同侧边距展开，高度随内容向上长，不会被错误 top 推到视口顶 */
+/**
+ * 面板边距锚定：底边始终贴 FAB 底边（向上长），水平跟 FAB 左右侧。
+ * 配合动态 maxHeight，避免顶栏/输入区被裁出视口。
+ */
 interface PanelEdges {
   left: number | 'auto';
   right: number | 'auto';
@@ -187,16 +219,17 @@ interface PanelEdges {
 
 function fabToPanelEdges(fab: WidgetPosition): PanelEdges {
   const anchorRight = fab.left + FAB_SIZE / 2 >= window.innerWidth / 2;
-  const anchorBottom = fab.top + FAB_SIZE / 2 >= window.innerHeight / 2;
+  const bottom = Math.max(
+    VIEW_MARGIN,
+    window.innerHeight - fab.top - FAB_SIZE,
+  );
   return {
     left: anchorRight ? 'auto' : Math.max(VIEW_MARGIN, fab.left),
     right: anchorRight
       ? Math.max(VIEW_MARGIN, window.innerWidth - fab.left - FAB_SIZE)
       : 'auto',
-    top: anchorBottom ? 'auto' : Math.max(VIEW_MARGIN, fab.top),
-    bottom: anchorBottom
-      ? Math.max(VIEW_MARGIN, window.innerHeight - fab.top - FAB_SIZE)
-      : 'auto',
+    top: 'auto',
+    bottom,
   };
 }
 
@@ -292,8 +325,14 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
   const [pos, setPos] = useState<WidgetPosition | null>(() =>
     resolveInitialPos(platformId, persistPosition, initialPosition),
   );
-  /** 非 null 时面板用边距锚定（贴底/贴侧），避免用估算 height 算 top 导致跳顶 */
-  const [panelEdges, setPanelEdges] = useState<PanelEdges | null>(null);
+  /** 非 null 时面板用边距锚定（底贴 FAB、水平跟侧），配合动态 maxHeight 向上长 */
+  const [panelEdges, setPanelEdges] = useState<PanelEdges | null>(() => {
+    if (!defaultOpen) return null;
+    const fab =
+      resolveInitialPos(platformId, persistPosition, initialPosition) ??
+      defaultFabPos();
+    return fabToPanelEdges(fab);
+  });
   const [dragging, setDragging] = useState(false);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -343,7 +382,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
   const dragRef = useRef<DragSession | null>(null);
   /** FAB 用 left/top；面板在边距锚定未拖动前用 panelEdges */
   const posRef = useRef<WidgetPosition | null>(pos);
-  const panelEdgesRef = useRef<PanelEdges | null>(null);
+  const panelEdgesRef = useRef<PanelEdges | null>(panelEdges);
   /** 供 pagehide 同步落盘 */
   const handoffRef = useRef<{
     goal: string;
@@ -370,6 +409,13 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     setPanelEdges(next);
   }
 
+  function resolveOpenMaxHeight(edges: PanelEdges | null): number {
+    if (edges && typeof edges.bottom === 'number') {
+      return panelMaxHeightFromBottom(edges.bottom);
+    }
+    return panelMaxHeightForXy();
+  }
+
   function positionStyle(): CSSProperties {
     const base: CSSProperties = { pointerEvents: 'auto' };
     if (open && panelEdges) {
@@ -379,7 +425,21 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
         right: panelEdges.right,
         top: panelEdges.top,
         bottom: panelEdges.bottom,
+        maxHeight: resolveOpenMaxHeight(panelEdges),
       };
+    }
+    if (open) {
+      const style: CSSProperties = {
+        ...base,
+        maxHeight: resolveOpenMaxHeight(null),
+      };
+      if (pos) {
+        style.left = pos.left;
+        style.top = pos.top;
+        style.right = 'auto';
+        style.bottom = 'auto';
+      }
+      return style;
     }
     if (!pos) return base;
     return {
@@ -441,12 +501,14 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     setOpen(false);
   }
 
-  /** 面板从边距锚定切到 left/top，供拖动使用 */
+  /** 面板从边距锚定切到 left/top，供拖动使用；高度先按 xy 可用上限钳制 */
   function materializePanelXy(rect: DOMRect) {
+    const maxH = panelMaxHeightForXy();
+    const height = Math.min(rect.height, maxH);
     const next = clampPos(
       { left: rect.left, top: rect.top },
       rect.width,
-      rect.height,
+      height,
     );
     setPanelEdgePos(null);
     setSurfacePos(next);
@@ -490,6 +552,9 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
       setDragging(true);
     }
 
+    const dragHeight = session.isPanel
+      ? Math.min(session.height, panelMaxHeightForXy())
+      : session.height;
     setSurfacePos(
       clampPos(
         {
@@ -497,7 +562,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           top: session.origTop + dy,
         },
         session.width,
-        session.height,
+        dragHeight,
       ),
     );
   }
@@ -534,13 +599,16 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     }
   }
 
-  // 仅 left/top 模式：内容变高时防止底部溢出；边距锚定模式由 bottom 自然向上长
+  // left/top 模式：内容变高时用可用 maxHeight 钳制，再校正 left/top，避免顶/底出屏
+  // 边距锚定模式靠 bottom + 动态 maxHeight 向上长，此处不改 edges
   useLayoutEffect(() => {
     if (!open || dragging || panelEdges) return;
     const el = rootRef.current;
     const current = posRef.current;
     if (!el || !current) return;
-    const next = clampPos(current, el.offsetWidth, el.offsetHeight);
+    const maxH = panelMaxHeightForXy();
+    const height = Math.min(el.offsetHeight, maxH);
+    const next = clampPos(current, el.offsetWidth, height);
     if (next.left !== current.left || next.top !== current.top) {
       setSurfacePos(next);
     }
@@ -613,16 +681,21 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
   useEffect(() => {
     function onResize() {
       if (open) {
+        const fab = posRef.current ?? defaultFabPos();
+        // 仍在边距锚定：按 FAB 重算 inset；maxHeight 由 positionStyle 读视口实时算
+        if (panelEdgesRef.current) {
+          setPanelEdgePos(fabToPanelEdges(fab));
+          return;
+        }
         const el = rootRef.current;
-        if (!el) return;
-        const rect = el.getBoundingClientRect();
-        // 边距锚定在 resize 后改为 xy 钳制，避免 inset 与视口错位
+        const current = posRef.current;
+        if (!el || !current) return;
+        const maxH = panelMaxHeightForXy();
         const next = clampPos(
-          { left: rect.left, top: rect.top },
-          rect.width,
-          rect.height,
+          current,
+          el.offsetWidth,
+          Math.min(el.offsetHeight, maxH),
         );
-        setPanelEdgePos(null);
         setSurfacePos(next);
         return;
       }
@@ -733,20 +806,58 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
   function pushMessage(
     role: ChatMessage['role'],
     text: string,
-    extra?: { tool?: string },
+    extra?: { tool?: string; choices?: AskChoice[] },
   ) {
     const id = newId();
     setMessages((prev) => {
-      const next = [...prev, { id, role, text, tool: extra?.tool }];
+      const next = [
+        ...prev,
+        {
+          id,
+          role,
+          text,
+          tool: extra?.tool,
+          choices: extra?.choices,
+        },
+      ];
       chatMessagesRef.current = next;
       return next;
     });
     return id;
   }
 
-  function updateMessage(id: string, text: string) {
+  function updateMessage(
+    id: string,
+    text: string,
+    extra?: { choices?: AskChoice[] | null },
+  ) {
     setMessages((prev) => {
-      const next = prev.map((m) => (m.id === id ? { ...m, text } : m));
+      const next = prev.map((m) => {
+        if (m.id !== id) return m;
+        const patched: ChatMessage = { ...m, text };
+        if (extra?.choices === null) {
+          delete patched.choices;
+        } else if (extra?.choices) {
+          patched.choices = extra.choices;
+        }
+        return patched;
+      });
+      chatMessagesRef.current = next;
+      return next;
+    });
+  }
+
+  function clearMessageChoices(id: string) {
+    setMessages((prev) => {
+      const next = prev.map((m) => {
+        if (m.id !== id || !m.choices) return m;
+        return {
+          id: m.id,
+          role: m.role,
+          text: m.text,
+          tool: m.tool,
+        };
+      });
       chatMessagesRef.current = next;
       return next;
     });
@@ -1030,8 +1141,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     const myGen = (actLoopGeneration += 1);
     yieldedRef.current = false;
     setBusy(true);
-    // 整段闭环期间锁定宿主页（ask/确认/结束时 finally 解锁）
-    showOperatingFrame();
+    // 操作描边/锁页仅在真正 runAct 时打开（withOperatingFrame）；纯问答不锁页
     loopAbortRef.current = false;
     claimLoopOwnership({
       platformId,
@@ -1256,12 +1366,23 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
         let botId: string | null = null;
         streamingBotIdRef.current = null;
 
-        function ensureBotMessage(text: string): string {
+        function ensureBotMessage(
+          text: string,
+          extra?: { choices?: AskChoice[] },
+        ): string {
           if (botId) {
-            updateMessage(botId, text);
+            updateMessage(
+              botId,
+              text,
+              extra?.choices
+                ? { choices: extra.choices }
+                : { choices: null },
+            );
             return botId;
           }
-          botId = pushMessage('bot', text);
+          botId = pushMessage('bot', text, {
+            choices: extra?.choices,
+          });
           return botId;
         }
 
@@ -1395,7 +1516,23 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
             await wait(320);
             continue;
           }
-          if (askText) ensureBotMessage(askText);
+          const askChoices =
+            decision.type === 'ask' &&
+            Array.isArray(decision.choices) &&
+            decision.choices.length > 0
+              ? decision.choices
+                  .map((c) => ({
+                    id: String(c.id || '').trim(),
+                    label: String(c.label || '').trim(),
+                  }))
+                  .filter((c) => c.id && c.label)
+              : undefined;
+          if (askText) {
+            ensureBotMessage(
+              askText,
+              askChoices?.length ? { choices: askChoices } : undefined,
+            );
+          }
           setStatusText('');
           // ask：保持 running，便于用户回「继续」；answer 结束本轮并收起页面态
           if (decision.type === 'ask') {
@@ -1672,6 +1809,65 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     }
   }
 
+  function parseAssistModeChoice(raw: string): 'plan' | 'operate' | null {
+    const t = raw.trim().toLowerCase();
+    if (
+      t === 'plan' ||
+      t === '规划' ||
+      t === '规划路径' ||
+      t === '只讲步骤' ||
+      t === '看操作路径说明'
+    ) {
+      return 'plan';
+    }
+    if (
+      t === 'operate' ||
+      t === '操作' ||
+      t === '协助操作' ||
+      t === '帮我操作' ||
+      t === '代操作'
+    ) {
+      return 'operate';
+    }
+    return null;
+  }
+
+  async function handleAssistChoice(
+    messageId: string,
+    choice: AskChoice,
+  ) {
+    if (busy) return;
+    const prev = handoffRef.current;
+    if (!prev?.active || !prev.goal) return;
+
+    const mode = parseAssistModeChoice(choice.id) ?? parseAssistModeChoice(choice.label);
+    if (!mode) return;
+
+    clearMessageChoices(messageId);
+    pushMessage('user', choice.label);
+    setPendingAct(null);
+    if (handoffRef.current) {
+      delete handoffRef.current.pendingAsk;
+    }
+
+    const args: Record<string, unknown> = {
+      ...(prev.args ?? {}),
+      assistMode: mode,
+    };
+    await runActLoop({
+      goal: prev.goal,
+      taskId: prev.taskId,
+      args,
+      turn: prev.loop?.turn ?? 0,
+      history: prev.loop?.history,
+      lastAct: prev.loop?.lastAct,
+      lastOk: prev.loop?.lastOk,
+      lastStatus: prev.loop?.lastStatus,
+      lastError: prev.loop?.lastError,
+      enrichCount: prev.loop?.enrichCount,
+    });
+  }
+
   async function handleSend(event?: FormEvent) {
     event?.preventDefault();
     const message = input.trim();
@@ -1687,6 +1883,29 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     // ask/追问停住后：意图模型判 continue | new_goal（有追问 ≠ 一定在答追问）
     const prev = handoffRef.current;
     if (prev?.active && prev.goal) {
+      const assistFromText = parseAssistModeChoice(message);
+      if (assistFromText && prev.pendingAsk) {
+        if (handoffRef.current) {
+          delete handoffRef.current.pendingAsk;
+        }
+        await runActLoop({
+          goal: prev.goal,
+          taskId: prev.taskId,
+          args: {
+            ...(prev.args ?? {}),
+            assistMode: assistFromText,
+          },
+          turn: prev.loop?.turn ?? 0,
+          history: prev.loop?.history,
+          lastAct: prev.loop?.lastAct,
+          lastOk: prev.loop?.lastOk,
+          lastStatus: prev.loop?.lastStatus,
+          lastError: prev.loop?.lastError,
+          enrichCount: prev.loop?.enrichCount,
+        });
+        return;
+      }
+
       setBusy(true);
       setStatusText('正在理解你的意思…');
       let mode: 'continue' | 'new_goal' = 'new_goal';
@@ -2085,6 +2304,39 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
                 copiedMsgId === msg.id ? '已复制' : '复制',
               )
             : null,
+          msg.role === 'bot' &&
+            msg.choices &&
+            msg.choices.length > 0 &&
+            !busy
+            ? createElement(
+                'div',
+                {
+                  key: `${msg.id}-choices`,
+                  className: 'agent-widget__choices',
+                },
+                ...msg.choices.map((choice, index) =>
+                  createElement(
+                    'button',
+                    {
+                      key: `${msg.id}-${choice.id}`,
+                      type: 'button',
+                      className: [
+                        'agent-widget__choice',
+                        index === 0
+                          ? 'agent-widget__choice--primary'
+                          : 'agent-widget__choice--secondary',
+                      ].join(' '),
+                      disabled: busy,
+                      onClick: (e: { stopPropagation: () => void }) => {
+                        e.stopPropagation();
+                        void handleAssistChoice(msg.id, choice);
+                      },
+                    },
+                    choice.label,
+                  ),
+                ),
+              )
+            : null,
         );
       }),
       statusText
@@ -2243,7 +2495,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
       createElement('input', {
         value: input,
         disabled: busy || Boolean(pendingAct),
-        placeholder: busy ? '正在执行，可点右侧终止…' : '描述你想做的操作…',
+        placeholder: busy ? '处理中，可点右侧终止…' : '描述你想做的操作…',
         onChange: (e: { target: { value: string } }) =>
           setInput(e.target.value),
       }),

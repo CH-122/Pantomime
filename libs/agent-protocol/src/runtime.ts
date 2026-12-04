@@ -21,7 +21,16 @@ export type RuntimeDecision =
        */
       completion?: 'verified' | 'assumed' | 'unknown';
     }
-  | { type: 'ask'; question: string; missingParams?: string[] }
+  | {
+      type: 'ask';
+      question: string;
+      missingParams?: string[];
+      /**
+       * 结构化选项（如「规划路径 / 协助操作」）。
+       * 有则客户端优先渲染可点选按钮；点选后以 choice id 续跑。
+       */
+      choices?: Array<{ id: string; label: string }>;
+    }
   | { type: 'answer'; markdown: string; relatedFeatureIds?: string[] }
   | { type: 'refuse'; reason: string }
   | {

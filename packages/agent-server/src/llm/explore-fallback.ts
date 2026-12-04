@@ -25,6 +25,7 @@ export function applyExploreFallback(
   request: ChatRequest,
   intent: RouteIntent,
   response: ChatResponse,
+  options?: { arrived?: boolean },
 ): ChatResponse {
   if (intent !== 'operate' && intent !== 'navigate') return response;
 
@@ -40,6 +41,14 @@ export function applyExploreFallback(
 
   // 过早 ask（入口找不到/身份存疑）且尚未充分探索 → 改成继续探索
   if (type === 'ask') {
+    // 结构化选项 / 已到达后的缺参追问：不得被探索顶掉
+    if (
+      (response.decision.choices?.length ?? 0) > 0 ||
+      options?.arrived === true ||
+      hasFormMissingParams(response.decision.missingParams)
+    ) {
+      return response;
+    }
     if (
       !shouldOverridePrematureAsk(
         response.reply,
@@ -122,6 +131,13 @@ export function applyExploreFallback(
   };
 }
 
+function hasFormMissingParams(missingParams?: string[]): boolean {
+  if (!missingParams?.length) return false;
+  return missingParams.some((p) =>
+    /form|field|名称|name|model|金额|amount|param/i.test(p),
+  );
+}
+
 function isExploreAction(action: AgentAct['action']): boolean {
   return (
     action === 'hover' ||
@@ -151,6 +167,8 @@ function shouldOverridePrematureAsk(
 
   const needsUserParam =
     /请提供|还缺|缺少参数|填什么|改成什么|具体内容|具体数值/.test(text) ||
+    /名称|模型|金额|充值|选项|告诉我/.test(text) ||
+    /规划路径|协助操作|看操作路径/.test(text) ||
     /再新增|改为修改|还是.*修改|新增.*还是|用编辑代替/.test(text) ||
     (/改哪|删哪|哪一条|哪一项|哪一个/.test(text) &&
       !/入口|按钮|页面|找不到/.test(text));

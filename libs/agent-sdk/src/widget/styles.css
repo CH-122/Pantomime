@@ -29,8 +29,9 @@
   bottom: 20px;
   left: auto;
   top: auto;
-  width: min(380px, calc(100vw - 32px));
-  max-height: min(560px, calc(100vh - 40px));
+  /* 宽/高上限与 AgentWidget.ts PANEL_WIDTH / PANEL_MAX_HEIGHT 对齐；打开时 inline maxHeight 按可用视口覆盖 */
+  width: min(380px, calc(100vw - 16px));
+  max-height: min(560px, calc(100vh - 16px));
   display: flex;
   flex-direction: column;
   background: var(--aw-bg);
@@ -474,6 +475,49 @@
     transform: translateY(-3px);
     opacity: 1;
   }
+}
+
+.agent-widget__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 12px 4px;
+  padding: 0 0 2px;
+}
+
+.agent-widget__choice {
+  position: static;
+  float: none;
+  flex: 0 0 auto;
+  width: auto;
+  height: auto;
+  margin: 0;
+  border: 1px solid var(--aw-line);
+  background: #fff;
+  border-radius: 12px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.2;
+  color: var(--aw-ink);
+}
+
+.agent-widget__choice--primary {
+  background: var(--aw-accent) !important;
+  border-color: var(--aw-accent) !important;
+  color: #fff !important;
+}
+
+.agent-widget__choice--secondary {
+  background: #fff !important;
+  border-color: #cbd5e1 !important;
+  color: var(--aw-ink) !important;
+}
+
+.agent-widget__choice:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .agent-widget__confirm {

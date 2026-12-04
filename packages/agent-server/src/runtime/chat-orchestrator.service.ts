@@ -28,6 +28,16 @@ import {
   sameFrozenGoal,
   writeFrozenIaNavPrior,
 } from './ia-nav-prior-cache';
+import {
+  applyArrivalOverride,
+  guardPostArrivalNavigation,
+  syntheticArrivalPrior,
+} from './arrival-state';
+import {
+  buildAssistModeAskResponse,
+  resolveAssistMode,
+  shouldAskAssistMode,
+} from './assist-mode-gate';
 import { intentLabel, resolveChatIntent } from './resolve-intent';
 import { RuntimeTraceService } from './runtime-trace.service';
 
@@ -237,31 +247,91 @@ export class ChatOrchestrator {
       };
     }
 
+    // 用户已选「规划路径」：只讲解，不进操作链
+    const assistMode = resolveAssistMode(body);
+    if (assistMode === 'plan') {
+      hooks.onPhase?.('generate', '正在整理操作路径…');
+      const iaNavPrior = await this.loadIaNavPrior(body, {
+        allowLlmMatch: true,
+      });
+      await this.recordIaBasis(iaNavPrior, 'answer');
+      const response = await this.answerQuestion(
+        body,
+        'chat',
+        hooks.streamAnswer,
+        iaNavPrior,
+      );
+      hooks.onPhase?.('done', '完成');
+      return {
+        response,
+        routed: {
+          ...routed,
+          intent: 'chat',
+          reason: '用户选择规划路径',
+        },
+        engine: 'llm/answer/assist_plan',
+      };
+    }
+
+    // 模糊 how-to：先问规划 vs 协助，避免直接开导航
+    if (shouldAskAssistMode(body)) {
+      hooks.onPhase?.('ask', '请选择协助方式…');
+      hooks.onPhase?.('done', '完成');
+      return {
+        response: buildAssistModeAskResponse(),
+        routed: {
+          ...routed,
+          reason: '模糊 how-to，等待选择规划或协助',
+        },
+        engine: 'rules/assist_mode_gate',
+      };
+    }
+
     const turn = body.context?.loop?.turn ?? 0;
     hooks.onPhase?.(
       'decide',
       turn === 0 ? '正在规划下一步…' : `正在规划第 ${turn + 1} 步…`,
     );
     // 首轮匹配并冻结；后续只复用 + 按路由刷新，禁止中途再 pickFeature
-    const iaNavPrior = await this.loadIaNavPrior(body, {
+    let iaNavPrior = await this.loadIaNavPrior(body, {
       allowLlmMatch: turn === 0,
       freezeForOperateLoop: true,
       loopTurn: turn,
     });
-    // 仅首轮提示能力定位；后续勿重复同一 matchedTitle（易误以为卡在定位）
-    if (turn === 0 && iaNavPrior) {
-      hooks.onPhase?.(
-        'knowledge',
-        iaNavPrior.matchedTitle
-          ? `正在定位「${iaNavPrior.matchedTitle}」…`
-          : '正在对照页面结构…',
+    iaNavPrior = applyArrivalOverride(
+      iaNavPrior,
+      body.context?.snapshot,
+      body.message || '',
+    );
+    if (!iaNavPrior) {
+      iaNavPrior = syntheticArrivalPrior(
+        body.platformId,
+        body.context?.snapshot,
+        body.message || '',
       );
     }
+    // 仅首轮提示能力定位；后续勿重复同一 matchedTitle（易误以为卡在定位）
+    if (turn === 0 && iaNavPrior && iaNavPrior.matchedTitle) {
+      hooks.onPhase?.(
+        'knowledge',
+        `正在定位「${iaNavPrior.matchedTitle}」…`,
+      );
+    } else if (turn === 0 && iaNavPrior?.onTargetForm) {
+      hooks.onPhase?.('knowledge', '已检测到创建表单，准备填写…');
+    } else if (turn === 0 && iaNavPrior) {
+      hooks.onPhase?.('knowledge', '正在对照页面结构…');
+    }
     await this.recordIaBasis(iaNavPrior, 'operate');
-    const { response, intent } = await this.llm.decideAct(
+    const { response: rawResponse, intent } = await this.llm.decideAct(
       body,
       routed.intent,
       iaNavPrior,
+    );
+    const response = guardPostArrivalNavigation(
+      iaNavPrior,
+      rawResponse,
+      body.message || '',
+      body.context?.snapshot,
     );
     const finalRouted: RouteResult = { ...routed, intent };
     hooks.onIntent?.(finalRouted);

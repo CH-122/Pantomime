@@ -75,6 +75,7 @@ interface LlmDecisionJson {
   args?: Record<string, unknown>;
   question?: string;
   missingParams?: string[];
+  choices?: Array<{ id?: string; label?: string }>;
   summary?: string;
   reason?: string;
   markdown?: string;
@@ -394,6 +395,11 @@ export class LlmService {
       request,
       finalIntent,
       repeatGuarded,
+      {
+        arrived:
+          iaNavPrior?.onTargetRoute === true ||
+          iaNavPrior?.onTargetForm === true,
+      },
     );
     if (explored !== repeatGuarded) {
       this.logger.log('探索兜底：将过早结论改为主动 hover/click 尝试');
@@ -491,12 +497,21 @@ function normalizeDecision(
   });
 
   if (type === 'ask') {
+    const choices = Array.isArray(raw.choices)
+      ? raw.choices
+          .map((c) => ({
+            id: String(c?.id || '').trim(),
+            label: String(c?.label || '').trim(),
+          }))
+          .filter((c) => c.id && c.label)
+      : undefined;
     const decision: RuntimeDecision = {
       type: 'ask',
       question: String(raw.question || reply || '请补充必要信息'),
       missingParams: Array.isArray(raw.missingParams)
         ? raw.missingParams.map(String)
         : undefined,
+      ...(choices && choices.length > 0 ? { choices } : {}),
     };
     return {
       decision,

@@ -281,6 +281,11 @@ export interface KnowledgeAgentProjection {
    * 仅此可作为「已在目标页」信号；禁止用松前缀匹配停探。
    */
   onTargetRoute?: boolean;
+  /**
+   * 快照已呈现与目标一致的创建/编辑表单（含同路由弹层）。
+   * 为 true 时与 onTargetRoute 同等视为「已到达」，应停止入口导航。
+   */
+  onTargetForm?: boolean;
   /** 弱前缀命中：只供导航候选排序，不得当作已抵达 */
   routeHintMatched?: boolean;
   /**
