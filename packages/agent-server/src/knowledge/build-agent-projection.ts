@@ -345,17 +345,40 @@ function routesLooselyMatch(
   return a === b || a.startsWith(b) || b.startsWith(a);
 }
 
+function extractSpaHashRoute(hash: string): string | null {
+  if (hash.startsWith('#/')) return hash.slice(1);
+  if (hash.startsWith('#!/')) return hash.slice(2);
+  return null;
+}
+
 function normalizeRoute(route?: string | null): string {
-  if (!route) return '';
+  const raw = route?.trim();
+  if (!raw) return '';
   try {
-    if (route.includes('://')) {
-      return new URL(route).pathname.replace(/\/+$/, '') || '/';
+    if (raw.includes('://')) {
+      const u = new URL(raw);
+      const hashRoute = extractSpaHashRoute(u.hash);
+      const target = hashRoute ?? u.pathname;
+      const pathOnly = target.split('?')[0]?.split('#')[0] ?? '';
+      if (!pathOnly) return '/';
+      const withLeading = pathOnly.startsWith('/') ? pathOnly : `/${pathOnly}`;
+      return withLeading.replace(/\/+$/, '') || '/';
     }
   } catch {
     /* ignore */
   }
-  const path = route.split('?')[0]?.split('#')[0] ?? '';
-  return path.replace(/\/+$/, '') || '/';
+  const hashIdx = raw.indexOf('#');
+  if (hashIdx >= 0) {
+    const hashRoute = extractSpaHashRoute(raw.slice(hashIdx));
+    if (hashRoute) {
+      const pathOnly = hashRoute.split('?')[0]?.split('#')[0] ?? '';
+      return pathOnly.replace(/\/+$/, '') || '/';
+    }
+  }
+  const path = raw.split('?')[0]?.split('#')[0] ?? '';
+  if (!path) return '';
+  const withLeading = path.startsWith('/') ? path : `/${path}`;
+  return withLeading.replace(/\/+$/, '') || '/';
 }
 
 function compactKey(text: string): string {

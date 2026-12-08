@@ -10,7 +10,6 @@ import {
   type ReactElement,
 } from 'react';
 import {
-  HANDOFF_SESSION_QUERY,
   toWireSnapshot,
   type ActHistoryEntry,
   type ActResultStatus,
@@ -22,6 +21,7 @@ import {
   type PageRegion,
   type RuntimeDecision,
 } from '@pantomime/agent-protocol';
+import { readHandoffSessionFromLocation } from '../route/routeUtils';
 import { scanA11yTree } from '../a11y/scanA11yTree';
 import {
   mergeRegionsIntoSnapshot,
@@ -302,6 +302,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     sessionId,
     hostActions,
     routerPush,
+    getRoute,
     locale,
     maxActTurns = 32,
     resumeHandoff = true,
@@ -398,6 +399,10 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
   /** 本页实例 id：新标签接管后首页据此停环 */
   const instanceIdRef = useRef(createWidgetInstanceId());
   const yieldedRef = useRef(false);
+
+  function readRoute(): string {
+    return currentPageRoute(getRoute);
+  }
 
   function setSurfacePos(next: WidgetPosition | null) {
     posRef.current = next;
@@ -724,7 +729,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
         return;
       }
       flushed = true;
-      markOwnerUnloadResume(platformId, resolvedSessionId);
+      markOwnerUnloadResume(platformId, resolvedSessionId, readRoute());
       const cp = buildCheckpoint('running', h.goal, h.args, h.loop);
       saveLocalCheckpoint(cp);
       void putServerCheckpoint(apiBaseUrl, cp);
@@ -782,7 +787,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
       loopAbortRef.current = true;
       actLoopGeneration += 1;
       handoffRef.current = null;
-      markSourceYielded(platformId, resolvedSessionId, currentPageRoute());
+      markSourceYielded(platformId, resolvedSessionId, readRoute());
       clearNavigationHandoff(platformId, resolvedSessionId);
       // 停手前先收起本页挂着的顶栏下拉
       try {
@@ -899,8 +904,8 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
       loop,
       status,
       expectedRoute:
-        typeof location !== 'undefined'
-          ? location.pathname + location.search
+        typeof location !== 'undefined' || Boolean(getRoute)
+          ? readRoute()
           : undefined,
       updatedAt: Date.now(),
     };
@@ -1105,7 +1110,11 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
 
   function ensureExecutor() {
     if (!executorRef.current) {
-      executorRef.current = new UiExecutor({ hostActions, routerPush });
+      executorRef.current = new UiExecutor({
+        hostActions,
+        routerPush,
+        getRoute,
+      });
     }
     return executorRef.current;
   }
@@ -1333,7 +1342,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
         setStatusText(
           turn === 0 ? '正在扫描页面并连接助手…' : `正在规划第 ${turn + 1} 步…`,
         );
-        let snapshot = scanA11yTree();
+        let snapshot = scanA11yTree({ getRoute });
         // 空壳页（刚跳转）：先等控件，再请求模型，避免「请稍等」后被标 idle
         if (
           isSnapshotThin(snapshot.tree.length) &&
@@ -1346,7 +1355,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
             minControls: 4,
           });
           if (!loopAlive()) return;
-          snapshot = scanA11yTree();
+          snapshot = scanA11yTree({ getRoute });
         }
         // 已 enrich：持续带上 regions（每轮可重扫以跟上 DOM）
         if (enrichCount > 0) {
@@ -1639,7 +1648,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
             lastError = undefined;
             turn += 1;
             noteActSideEffect(act);
-            markNavigationHandoff(platformId, resolvedSessionId);
+            markNavigationHandoff(platformId, resolvedSessionId, readRoute());
             await persistHandoff(
               'running',
               options.goal,
@@ -1973,7 +1982,9 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     resumeStartedRef.current = true;
     let cancelled = false;
     void (async () => {
-      if (!consumeResumePermit(platformId, resolvedSessionId)) return;
+      if (!consumeResumePermit(platformId, resolvedSessionId, readRoute())) {
+        return;
+      }
       const cp = await loadResumeCheckpoint({
         apiBaseUrl,
         platformId,
@@ -1996,17 +2007,9 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
       // 同标签刷新：expectedRoute 应对得上；跨页首屏 resume 时 checkpoint
       // 仍可能记着源路由——仅当「明显是已让出源页」时拒绝（consume 已拦一层）。
       // 目标页刷新后 expectedRoute 已是本页，错页续跑会被挡住。
-      const route = currentPageRoute();
-      const fromUrlHandoff = (() => {
-        try {
-          return (
-            new URL(location.href).searchParams.get(HANDOFF_SESSION_QUERY) ===
-            resolvedSessionId
-          );
-        } catch {
-          return false;
-        }
-      })();
+      const route = readRoute();
+      const fromUrlHandoff =
+        readHandoffSessionFromLocation() === resolvedSessionId;
       if (
         !fromUrlHandoff &&
         cp.expectedRoute &&

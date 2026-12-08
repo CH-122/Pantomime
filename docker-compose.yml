@@ -51,6 +51,7 @@ services:
       PORT: ${PORT:-8787}
       NODE_ENV: ${NODE_ENV:-production}
       PANTOMIME_DATA_DIR: /var/pantomime
+      KNOWLEDGE_UPLOAD_DIR: /var/pantomime/uploads
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}

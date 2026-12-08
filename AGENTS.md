@@ -34,7 +34,7 @@ Pantomime/
 │   └── agent-console/    # @pantomime/agent-console   系统知识库管理台
 ├── db/init/              # PostgreSQL 初始化 SQL（权威 schema）
 ├── docs/superpowers/     # specs / plans
-├── scripts/              # 冒烟脚本
+├── scripts/              # 冒烟与运维脚本
 └── docker-compose.yml
 ```
 
@@ -49,25 +49,28 @@ Pantomime/
 
 ## 环境与命令
 
-- Node.js 20+、pnpm（见根 `packageManager`）
+- Node.js 20+、`pnpm@10.28.2`（见根 `packageManager`）
 - 配置：`cp .env.example .env`，按需改 `DATABASE_URL` / `REDIS_URL` / `OPENAI_*`
 - **`REDIS_URL` 必填**（跨页 checkpoint / 对话摘要缓存）；未配置或连不上则 server 启动失败
 - **`OPENAI_API_KEY` 必填**；未配置则 server **启动失败**（决策依赖 LLM，无规则/剧本回退）
 
-| 命令                           | 用途                                      |
-| ------------------------------ | ----------------------------------------- |
-| `pnpm install`                 | 安装                                      |
-| `pnpm build`                   | 全量有序构建                              |
-| `pnpm dev:server`              | Nest 热更新，默认 `:8787`                 |
-| `pnpm dev:console`             | 管理台 `:8788`（依赖 server）             |
-| `pnpm dev:sdk`                 | SDK watch 构建                            |
-| `pnpm dev:sdk-demo`            | SDK 演示页约 `:8790`                      |
-| `pnpm smoke:chat`              | `/v1/chat/sync` 冒烟（需 LLM + 已启动） |
-| `docker compose up -d --build` | postgres + redis + server                 |
+| 命令                           | 用途                                           |
+| ------------------------------ | ---------------------------------------------- |
+| `pnpm install`                 | 安装                                           |
+| `pnpm build`                   | 全量有序构建                                   |
+| `pnpm dev:server`              | Nest 热更新，默认 `:8787`                      |
+| `pnpm start:server`            | 运行已构建的 `agent-server`（`node dist/main.js`） |
+| `pnpm dev:console`             | 管理台 `:8788`（代理 `/v1`、`/health` 到 `:8787`） |
+| `pnpm dev:sdk`                 | SDK watch 构建                                 |
+| `pnpm dev:sdk-demo`            | SDK 演示页 `:8790`                             |
+| `pnpm smoke:chat`              | `/v1/chat/sync` 冒烟（需 LLM + 已启动）        |
+| `docker compose up -d --build` | postgres + redis + server                      |
 
-单包：`pnpm --filter @pantomime/<pkg> build` / `typecheck`。
+单包与验证说明：
 
-仓库**暂无**完整单元测试套件；验证以 build + smoke + 手动 demo 为主。
+- **单包构建**：`pnpm --filter @pantomime/<pkg> build`（`protocol` 用 `tsc`、`server` 用 `nest build`、`console` 为 `tsc --noEmit && vite build`、`sdk` 为 `vite build --config vite.lib.config.ts`）。
+- **类型检查**：目前**仅 `@pantomime/agent-sdk` 提供 `typecheck` 脚本**（`pnpm --filter @pantomime/agent-sdk typecheck`）；`protocol` 与 `console` 的 `build` 已含 `tsc` 检查；`server` 如需单独检查可执行 `pnpm --filter @pantomime/agent-server exec tsc -p tsconfig.json --noEmit`。
+- **测试运行器**：仓库**未配置** Jest / Vitest 等单元测试框架，也无 `test` 脚本；验证以 `build` / 类型检查、`pnpm smoke:chat`（`scripts/smoke-chat.mjs`）、`ts-node` 手工断言脚本（如 `pnpm --filter @pantomime/agent-server exec ts-node src/knowledge/normalize-chunk-extract.verify.ts`）和本地 demo 联调为主。
 
 ## 架构约束（必守）
 
@@ -116,9 +119,11 @@ Pantomime/
 
 ## 代码风格
 
-- TypeScript `strict`；优先 `interface`；具名导出；纯函数用 `function`。
-- Server：NestJS 模块化（`*.module.ts` / `*.controller.ts` / `*.service.ts`），CommonJS。
-- SDK / Console：Vite；Console 用常规 `.tsx`；SDK Widget 避免 JSX。
+- 仓库**未配置** ESLint、Prettier、Biome 或 `.editorconfig`（无 `lint` / `format` 脚本），以 TypeScript 编译约束和本节约定为准。
+- 全仓库使用 TypeScript `^5.8.2`、`strict: true`（`target: ES2022`）；优先 `interface`；具名导出；纯函数用 `function`。
+- Server：NestJS 模块化（`*.module.ts` / `*.controller.ts` / `*.service.ts`），CommonJS + Decorators（`emitDecoratorMetadata` / `experimentalDecorators`）。
+- Console：ESM + Vite + React（`.tsx`）+ Ant Design + UnoCSS；`tsconfig.json` 额外开启 `noUnusedLocals`、`noUnusedParameters`、`noFallthroughCasesInSwitch`（未用变量/参数会导致构建失败）。
+- SDK：ESM + Vite 库构建（目标 `es2020`，内联 React 与 protocol）；Widget 使用 Shadow DOM + `createElement`，避免 JSX（`vite.lib.config.ts` 未启用 React JSX 插件）。
 - 用户可见文案与日志可用中文；协议字段名用英文 camelCase（`platformId`、`featureId` 等）。
 - 改动保持最小范围；不要顺手重构无关文件。
 
@@ -145,8 +150,8 @@ Pantomime/
 
 - [ ] 新增/变更功能已先做需求评估并得到用户确认（非纯修 bug / 非用户已授权直接实现）
 - [ ] 涉及协议时已按顺序构建
-- [ ] 相关包 `build` / `typecheck` 通过
-- [ ] 触及 Chat/发布路径时跑过对应 smoke
+- [ ] 相关包 `build` 通过（改 SDK 时同步跑 `pnpm --filter @pantomime/agent-sdk typecheck`；改 server 可按需跑 `tsc -p tsconfig.json --noEmit`）
+- [ ] 触及 Chat/发布路径时跑过对应 smoke；触及知识抽取归一化逻辑时可跑 `normalize-chunk-extract.verify.ts`
 - [ ] 未把密钥写入仓库；未改无关文件
 - [ ] **未**在用户未要求时执行 git commit / push
 - [ ] 较大行为变更有对应 docs/spec 更新（如适用）

@@ -26,7 +26,16 @@ export function scanA11yTree(options?: {
   root?: ParentNode;
   maxNodes?: number;
   excludeSelectors?: string[];
+  route?: string;
+  getRoute?: () => string;
 }): PageSnapshot;
+
+export function extractSpaHashRoute(hash: string): string | null;
+export function isSpaHashRoutingLocation(
+  loc?: Pick<Location, 'hash'>,
+): boolean;
+export function normalizeRoute(route: string): string;
+export function resolveCurrentRoute(getRoute?: () => string): string;
 
 export function scanPageRegions(options?: {
   root?: ParentNode;

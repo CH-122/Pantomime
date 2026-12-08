@@ -160,8 +160,9 @@ const handle = mountAgentWidget(document.getElementById('agent-root')!, {
   platformId: 'pantomime', // 与 Console 平台台账 / 知识包的 platformId 一致
   apiBaseUrl: 'http://127.0.0.1:8787',
   routerPush: (route) => {
-    /* 可选：对接宿主路由 */
+    /* 可选：对接宿主路由（默认自动兼容 History 与 #/... Hash 路由） */
   },
+  // getRoute: () => '/custom/route', // 可选：微前端 / 内存路由自定义读取当前逻辑路由
   hostActions: {
     // 可选：业务侧能力，供 hostInvoke 调用
   },

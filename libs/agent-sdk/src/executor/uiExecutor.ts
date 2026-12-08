@@ -1,8 +1,15 @@
 import type { AgentAct } from '@pantomime/agent-protocol';
 import { CursorOverlay } from '../cursor/CursorOverlay';
+import {
+  extractSpaHashRoute,
+  isSpaHashRoutingLocation,
+  normalizeRoute,
+  resolveCurrentRoute,
+} from '../route/routeUtils';
 
 export interface UiExecutorOptions {
   routerPush?: (route: string) => void | Promise<void>;
+  getRoute?: () => string;
   hostActions?: Record<
     string,
     (args: Record<string, unknown>) => Promise<unknown> | unknown
@@ -78,10 +85,10 @@ export class UiExecutor {
           await this.runAgentAct({ ...act, action: 'click' }, args);
           return;
         }
-        const before = capturePageMarker();
+        const before = capturePageMarker(this.options.getRoute);
         await this.navigate(act.route ?? '/');
         // 先等路由落地，再 hard 收起，避免 Escape 抢在跳转前
-        await settleAfterAct(before);
+        await settleAfterAct(before, this.options.getRoute);
         this.dismissPageChrome({ hard: true });
         return;
       }
@@ -113,7 +120,7 @@ export class UiExecutor {
         await this.ensureRevealed(el);
         const target = resolveClickable(el);
         forceVisible(target, this.hoverStylePatches);
-        const before = capturePageMarker();
+        const before = capturePageMarker(this.options.getRoute);
 
         // 面板内的年/月/日格子：只点格子本身，禁止再走「打开选择器」逻辑
         // （否则 closest(date-picker) 会命中面板容器，变成 focus 输入框）
@@ -123,7 +130,7 @@ export class UiExecutor {
           await this.cursor.playClick();
           pointerClick(cell, { focus: false });
           this.dismissPageChrome({ hard: false });
-          await settleAfterAct(before);
+          await settleAfterAct(before, this.options.getRoute);
           await wait(220);
           return;
         }
@@ -137,7 +144,7 @@ export class UiExecutor {
         activateInteractiveTarget(trigger);
         // 先软清强制样式；日期/下拉/对话框等浮层打开后禁止 Escape/点空白硬关
         this.dismissPageChrome({ hard: false });
-        await settleAfterAct(before);
+        await settleAfterAct(before, this.options.getRoute);
         // 顶栏点击后必须收导航菜单（勿被「可见 menu」误判成业务浮层而跳过）
         if (clickedInNav) {
           closeHostNavMenus();
@@ -374,7 +381,24 @@ export class UiExecutor {
       await this.options.routerPush(route);
       return;
     }
-    const url = new URL(route, window.location.origin);
+    const raw = (route || '/').trim() || '/';
+    const directHash = extractSpaHashRoute(raw);
+    const currentHash = window.location.hash || '';
+    if (directHash !== null || isSpaHashRoutingLocation(window.location)) {
+      const targetPath = directHash !== null ? directHash : normalizeRoute(raw);
+      const prefix =
+        currentHash.startsWith('#!/') || raw.startsWith('#!/') ? '#!' : '#';
+      const nextHash = `${prefix}${
+        targetPath.startsWith('/') ? targetPath : `/${targetPath}`
+      }`;
+      if (window.location.hash !== nextHash) {
+        window.location.hash = nextHash;
+      } else {
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+      }
+      return;
+    }
+    const url = new URL(raw, window.location.origin);
     window.history.pushState({}, '', url.pathname + url.search + url.hash);
     window.dispatchEvent(new PopStateEvent('popstate'));
   }
@@ -1278,14 +1302,20 @@ function dispatchClickAt(
 
 interface PageMarker {
   href: string;
+  route: string;
   fingerprint: string;
 }
 
-function capturePageMarker(): PageMarker {
-  return { href: location.href, fingerprint: domFingerprint() };
+function capturePageMarker(getRoute?: () => string): PageMarker {
+  const route = resolveCurrentRoute(getRoute);
+  return {
+    href: location.href,
+    route,
+    fingerprint: domFingerprint(route),
+  };
 }
 
-function domFingerprint(): string {
+function domFingerprint(route = resolveCurrentRoute()): string {
   const main =
     document.querySelector('main') ||
     document.querySelector('#app') ||
@@ -1293,7 +1323,7 @@ function domFingerprint(): string {
     document.body;
   const textLen = (main?.textContent || '').replace(/\s+/g, ' ').trim().length;
   return [
-    location.pathname + location.search,
+    route,
     document.title,
     String(main?.childElementCount ?? 0),
     String(textLen),
@@ -1304,21 +1334,35 @@ function domFingerprint(): string {
  * click/navigate 后等待页面变化稳定。
  * 有变化：短等后返回；约 900ms 无变化：视为页内操作；上限 3.5s（慢 SPA）。
  */
-async function settleAfterAct(before: PageMarker): Promise<void> {
+async function settleAfterAct(
+  before: PageMarker,
+  getRoute?: () => string,
+): Promise<void> {
   const start = Date.now();
   const maxMs = 3500;
   const noChangeReturnMs = 900;
   while (Date.now() - start < maxMs) {
     const href = location.href;
-    const fp = domFingerprint();
-    if (href !== before.href || fp !== before.fingerprint) {
+    const route = resolveCurrentRoute(getRoute);
+    const fp = domFingerprint(route);
+    if (
+      href !== before.href ||
+      route !== before.route ||
+      fp !== before.fingerprint
+    ) {
       await wait(200);
       const stableHref = location.href;
-      const stableFp = domFingerprint();
+      const stableRoute = resolveCurrentRoute(getRoute);
+      const stableFp = domFingerprint(stableRoute);
       const mid = Date.now();
       while (Date.now() - mid < 600) {
         await wait(80);
-        if (location.href === stableHref && domFingerprint() === stableFp) {
+        const curRoute = resolveCurrentRoute(getRoute);
+        if (
+          location.href === stableHref &&
+          curRoute === stableRoute &&
+          domFingerprint(curRoute) === stableFp
+        ) {
           return;
         }
       }

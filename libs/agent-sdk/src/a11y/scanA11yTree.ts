@@ -8,6 +8,7 @@ import {
   resolveIconActionName,
   withSectionContext,
 } from './iconActionName';
+import { normalizeRoute, resolveCurrentRoute } from '../route/routeUtils';
 
 const UID_ATTR = 'data-agent-uid';
 const STABLE_ATTR = 'data-agent-id';
@@ -97,6 +98,10 @@ export interface ScanA11yOptions {
   root?: ParentNode;
   maxNodes?: number;
   excludeSelectors?: string[];
+  /** 指定当前逻辑路由（优先于 getRoute 与 location） */
+  route?: string;
+  /** 自定义读取宿主逻辑路由 */
+  getRoute?: () => string;
 }
 
 /**
@@ -303,7 +308,9 @@ export function scanA11yTree(options: ScanA11yOptions = {}): PageSnapshot {
 
   const textOutline = buildTextOutline(tree, suppressedActions);
   const focusUid = resolveFocusUid();
-  const route = `${window.location.pathname}${window.location.search}`;
+  const route = options.route
+    ? normalizeRoute(options.route)
+    : resolveCurrentRoute(options.getRoute);
 
   return {
     route,

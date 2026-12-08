@@ -20,6 +20,12 @@ export type {
   MountAgentWidgetOptions,
 } from './widget/mountAgentWidget';
 export {
+  extractSpaHashRoute,
+  isSpaHashRoutingLocation,
+  normalizeRoute,
+  resolveCurrentRoute,
+} from './route/routeUtils';
+export {
   appendHandoffParam,
   resolveSessionId,
   loadLocalCheckpoint,

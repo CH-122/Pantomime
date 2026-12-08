@@ -149,6 +149,11 @@ export interface AgentEmbedOptions {
     (args: Record<string, unknown>) => Promise<unknown> | unknown
   >;
   routerPush?: (route: string) => void | Promise<void>;
+  /**
+   * 可选：自定义读取宿主当前逻辑路由（如微前端子应用、内存路由）。
+   * 未提供时，SDK 默认兼容 `#/...`（及 `#!/...`）Hash 路由与 History 路由。
+   */
+  getRoute?: () => string;
   locale?: string;
   /**
    * 单次任务最大 act 轮数（整轮流程），默认 32。

@@ -2,6 +2,13 @@ import {
   HANDOFF_SESSION_QUERY,
   type LoopCheckpoint,
 } from '@pantomime/agent-protocol';
+import {
+  normalizeRoute,
+  readHandoffSessionFromLocation,
+  resolveCurrentRoute,
+} from '../route/routeUtils';
+
+export { normalizeRoute };
 
 export const CHECKPOINT_TTL_MS = 30 * 60 * 1000;
 const PENDING_TTL_MS = 2 * 60 * 1000;
@@ -52,27 +59,8 @@ export function createWidgetInstanceId(): string {
   return `inst-${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 8)}`;
 }
 
-/** pathname + search，去掉末尾 /（根路径除外） */
-export function normalizeRoute(route: string): string {
-  try {
-    const u = new URL(route, 'http://local.invalid');
-    const path = u.pathname.replace(/\/+$/, '') || '/';
-    return `${path}${u.search}`;
-  } catch {
-    const bare = route.split('#')[0] || '';
-    const q = bare.indexOf('?');
-    const pathPart = (q >= 0 ? bare.slice(0, q) : bare).replace(/\/+$/, '') || '/';
-    const search = q >= 0 ? bare.slice(q) : '';
-    return `${pathPart}${search}`;
-  }
-}
-
-export function currentPageRoute(): string {
-  try {
-    return normalizeRoute(location.pathname + location.search);
-  } catch {
-    return '/';
-  }
+export function currentPageRoute(getRoute?: () => string): string {
+  return resolveCurrentRoute(getRoute);
 }
 
 export function routesMatch(a?: string, b?: string): boolean {
@@ -175,13 +163,17 @@ export function isYieldedSourceTab(
  * - sessionStorage：同标签导航后新文档可读
  * - localStorage pending：跨标签；带 sourceRoute，yield 后源页不可再消费
  */
-export function markNavigationHandoff(platformId: string, sessionId: string) {
-  const sourceRoute = currentPageRoute();
+export function markNavigationHandoff(
+  platformId: string,
+  sessionId: string,
+  sourceRoute = currentPageRoute(),
+) {
+  const normalizedSource = normalizeRoute(sourceRoute);
   const pending: HandoffPending = {
     platformId,
     sessionId,
     at: Date.now(),
-    sourceRoute,
+    sourceRoute: normalizedSource,
   };
   try {
     sessionStorage.setItem(HANDOFF_FLAG, sessionId);
@@ -294,10 +286,11 @@ export function scheduleClearHandoffIfStillOwner(options: {
 export function consumeResumePermit(
   platformId: string,
   sessionId: string,
+  route = currentPageRoute(),
 ): boolean {
-  const route = currentPageRoute();
+  const normalizedRoute = normalizeRoute(route);
 
-  if (isYieldedSourceTab(platformId, sessionId, route)) {
+  if (isYieldedSourceTab(platformId, sessionId, normalizedRoute)) {
     try {
       if (sessionStorage.getItem(HANDOFF_FLAG) === sessionId) {
         sessionStorage.removeItem(HANDOFF_FLAG);
@@ -314,7 +307,7 @@ export function consumeResumePermit(
         pending &&
         pending.platformId === platformId &&
         pending.sessionId === sessionId &&
-        (!pending.allowRoute || routesMatch(pending.allowRoute, route))
+        (!pending.allowRoute || routesMatch(pending.allowRoute, normalizedRoute))
       ) {
         // 源页不得消费；若 pending 仅限本路由则顺带清掉脏数据
         if (
@@ -350,9 +343,9 @@ export function consumeResumePermit(
       pending.sessionId === sessionId
     ) {
       const blockedAsSource =
-        !!pending.sourceRoute && routesMatch(pending.sourceRoute, route);
+        !!pending.sourceRoute && routesMatch(pending.sourceRoute, normalizedRoute);
       const allowOk =
-        !pending.allowRoute || routesMatch(pending.allowRoute, route);
+        !pending.allowRoute || routesMatch(pending.allowRoute, normalizedRoute);
       if (!blockedAsSource && allowOk) {
         ok = true;
         localStorage.removeItem(PENDING_KEY);
@@ -361,15 +354,8 @@ export function consumeResumePermit(
   } catch {
     /* ignore */
   }
-  try {
-    if (
-      new URL(location.href).searchParams.get(HANDOFF_SESSION_QUERY) ===
-      sessionId
-    ) {
-      ok = true;
-    }
-  } catch {
-    /* ignore */
+  if (readHandoffSessionFromLocation() === sessionId) {
+    ok = true;
   }
   return ok;
 }
@@ -561,16 +547,10 @@ export function resolveSessionId(
     persistSessionId(platformId, propsSessionId.trim());
     return propsSessionId.trim();
   }
-  try {
-    const fromUrl = new URL(location.href).searchParams.get(
-      HANDOFF_SESSION_QUERY,
-    );
-    if (fromUrl?.trim()) {
-      persistSessionId(platformId, fromUrl.trim());
-      return fromUrl.trim();
-    }
-  } catch {
-    /* ignore */
+  const fromUrl = readHandoffSessionFromLocation();
+  if (fromUrl?.trim()) {
+    persistSessionId(platformId, fromUrl.trim());
+    return fromUrl.trim();
   }
   try {
     const stored = localStorage.getItem(sidKey(platformId));
@@ -707,13 +687,7 @@ export async function loadResumeCheckpoint(options: {
     return local;
   }
 
-  const fromUrl = (() => {
-    try {
-      return new URL(location.href).searchParams.has(HANDOFF_SESSION_QUERY);
-    } catch {
-      return false;
-    }
-  })();
+  const fromUrl = Boolean(readHandoffSessionFromLocation());
 
   if (fromUrl || !local || local.status !== 'running') {
     const remote = await getServerCheckpoint(
