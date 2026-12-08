@@ -69,9 +69,11 @@ export function Shell({ activeSystem, section, children }: ShellProps) {
           to={systemsPath()}
           className="flex items-center gap-10px text-ink no-underline min-w-0"
         >
-          <span
-            className="w-8px h-22px rounded-3px bg-gradient-to-b from-#3d7de8 to-accent shrink-0"
-            aria-hidden
+          <img
+            src={`${import.meta.env.BASE_URL}favicon.svg`}
+            alt=""
+            aria-hidden="true"
+            className="w-26px h-26px shrink-0 block"
           />
           <span className="flex items-baseline gap-8px min-w-0">
             <span className="text-16px font-600 whitespace-nowrap">

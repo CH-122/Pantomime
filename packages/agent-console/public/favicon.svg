@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3d7de8" />
+      <stop offset="100%" stop-color="#1f5fbf" />
+    </linearGradient>
+    <linearGradient id="cursor" x1="34" y1="33" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0f2fe" />
+      <stop offset="100%" stop-color="#7dd3fc" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg)" />
+  <rect x="3" y="3" width="58" height="58" rx="14" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1.5" />
+  <path
+    fill="#ffffff"
+    fill-rule="evenodd"
+    d="M15 17.5A3.5 3.5 0 0 1 18.5 14H33.5C42.2 14 47.5 18.7 47.5 25.5C47.5 32.3 42.2 37 33.5 37H24V47.5A2.5 2.5 0 0 1 21.5 50H17.5A2.5 2.5 0 0 1 15 47.5V17.5ZM24 21.5V29.5H33C36.8 29.5 39 27.9 39 25.5C39 23.1 36.8 21.5 33 21.5H24Z"
+  />
+  <path
+    d="M35.5 33.5L51.5 41.2L44.2 44.1L41.3 51.5L35.5 33.5Z"
+    fill="url(#cursor)"
+    stroke="#1f5fbf"
+    stroke-width="3"
+    stroke-linejoin="round"
+    paint-order="stroke"
+  />
+</svg>
