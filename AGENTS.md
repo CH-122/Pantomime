@@ -64,6 +64,8 @@ Pantomime/
 | `pnpm dev:sdk`                 | SDK watch 构建                                 |
 | `pnpm dev:sdk-demo`            | SDK 演示页 `:8790`                             |
 | `pnpm smoke:chat`              | `/v1/chat/sync` 冒烟（需 LLM + 已启动）        |
+| `pnpm format`                  | Prettier 格式化源码与配置（不含 `.md` / `db/`） |
+| `pnpm format:check`            | Prettier 格式检查                              |
 | `docker compose up -d --build` | postgres + redis + server                      |
 
 单包与验证说明：
@@ -119,7 +121,7 @@ Pantomime/
 
 ## 代码风格
 
-- 仓库**未配置** ESLint、Prettier、Biome 或 `.editorconfig`（无 `lint` / `format` 脚本），以 TypeScript 编译约束和本节约定为准。
+- 仓库已配置 Prettier（`.prettierrc.json` / `.prettierignore`）与 `.editorconfig`，通过 `pnpm format` / `pnpm format:check` 维护源码与配置格式（不含 `.md`、`db/` 与构建产物）；未配置 ESLint / Biome（无 `lint` 脚本），静态检查以 TypeScript 编译约束为准。
 - 全仓库使用 TypeScript `^5.8.2`、`strict: true`（`target: ES2022`）；优先 `interface`；具名导出；纯函数用 `function`。
 - Server：NestJS 模块化（`*.module.ts` / `*.controller.ts` / `*.service.ts`），CommonJS + Decorators（`emitDecoratorMetadata` / `experimentalDecorators`）。
 - Console：ESM + Vite + React（`.tsx`）+ Ant Design + UnoCSS；`tsconfig.json` 额外开启 `noUnusedLocals`、`noUnusedParameters`、`noFallthroughCasesInSwitch`（未用变量/参数会导致构建失败）。
@@ -151,6 +153,7 @@ Pantomime/
 - [ ] 新增/变更功能已先做需求评估并得到用户确认（非纯修 bug / 非用户已授权直接实现）
 - [ ] 涉及协议时已按顺序构建
 - [ ] 相关包 `build` 通过（改 SDK 时同步跑 `pnpm --filter @pantomime/agent-sdk typecheck`；改 server 可按需跑 `tsc -p tsconfig.json --noEmit`）
+- [ ] 涉及源码改动时已按需检查格式（`pnpm format:check`）
 - [ ] 触及 Chat/发布路径时跑过对应 smoke；触及知识抽取归一化逻辑时可跑 `normalize-chunk-extract.verify.ts`
 - [ ] 未把密钥写入仓库；未改无关文件
 - [ ] **未**在用户未要求时执行 git commit / push

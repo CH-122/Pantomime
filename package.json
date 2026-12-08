@@ -9,6 +9,11 @@
     "dev:sdk-demo": "pnpm --filter @pantomime/agent-sdk dev:demo",
     "dev:sdk": "pnpm --filter @pantomime/agent-sdk build:watch",
     "start:server": "pnpm --filter @pantomime/agent-server start",
-    "smoke:chat": "node scripts/smoke-chat.mjs"
+    "smoke:chat": "node scripts/smoke-chat.mjs",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "prettier": "^3.10.2"
   }
 }

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+dist-types/
+build/
+coverage/
+data/
+.tmp/
+pnpm-lock.yaml
+*.tsbuildinfo
+
+# 文档与 SQL（避免改动表格排版与 SQL 脚本）
+*.md
+docs/
+documents/
+db/
