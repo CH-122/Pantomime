@@ -133,11 +133,7 @@ export async function projectSnapshotCached(
   const projected = projectSnapshotForPrompt(snapshot, intent);
   if (projected) {
     try {
-      await kv.set(
-        key,
-        JSON.stringify(projected),
-        SNAPSHOT_CACHE_TTL_SECONDS,
-      );
+      await kv.set(key, JSON.stringify(projected), SNAPSHOT_CACHE_TTL_SECONDS);
     } catch {
       /* ignore */
     }

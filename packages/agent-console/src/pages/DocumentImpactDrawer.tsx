@@ -93,7 +93,10 @@ export function DocumentImpactDrawer({
   }, [open, platformId, document]);
 
   const grouped = useMemo(() => {
-    const map = new Map<DocumentExtractChangeKind, DocumentExtractChangeItem[]>();
+    const map = new Map<
+      DocumentExtractChangeKind,
+      DocumentExtractChangeItem[]
+    >();
     for (const kind of CHANGE_ORDER) map.set(kind, []);
     for (const item of impact?.changes ?? []) {
       map.get(item.change)?.push(item);
@@ -188,8 +191,7 @@ function ImpactChangeCard({
 }) {
   const after = item.after;
   const before = item.before;
-  const showDiff =
-    item.change === 'updated' || item.change === 'conflict';
+  const showDiff = item.change === 'updated' || item.change === 'conflict';
 
   return (
     <div className="rounded-6px border border-solid border-[#eee] px-12px py-10px">
@@ -197,9 +199,7 @@ function ImpactChangeCard({
         <Tag className="mr-0!">{TARGET_LABEL[item.target]}</Tag>
         {item.kind ? <Tag className="mr-0!">{item.kind}</Tag> : null}
         {item.rel ? <Tag className="mr-0!">{item.rel}</Tag> : null}
-        {after?.priority ? (
-          <Tag className="mr-0!">{after.priority}</Tag>
-        ) : null}
+        {after?.priority ? <Tag className="mr-0!">{after.priority}</Tag> : null}
         <Typography.Text className="text-13px!">{item.title}</Typography.Text>
       </div>
       {showDiff && before?.summary !== after?.summary ? (

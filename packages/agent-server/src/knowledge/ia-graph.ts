@@ -4,7 +4,9 @@ import type {
   KnowledgeNodeKind,
 } from '@pantomime/agent-protocol';
 
-const CONTAINS_OK: ReadonlyArray<readonly [KnowledgeNodeKind, KnowledgeNodeKind]> = [
+const CONTAINS_OK: ReadonlyArray<
+  readonly [KnowledgeNodeKind, KnowledgeNodeKind]
+> = [
   ['module', 'page'],
   ['page', 'feature'],
 ];

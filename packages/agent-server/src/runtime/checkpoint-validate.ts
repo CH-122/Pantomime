@@ -13,7 +13,9 @@ const ACT_RESULT_STATUS = new Set<ActResultStatus>([
 ]);
 
 function isActResultStatus(value: unknown): value is ActResultStatus {
-  return typeof value === 'string' && ACT_RESULT_STATUS.has(value as ActResultStatus);
+  return (
+    typeof value === 'string' && ACT_RESULT_STATUS.has(value as ActResultStatus)
+  );
 }
 
 const MAX_CHECKPOINT_BYTES = 256 * 1024;
@@ -131,9 +133,7 @@ export function sanitizeCheckpoint(
   return normalized;
 }
 
-function sanitizeMessages(
-  raw: unknown,
-): LoopCheckpoint['messages'] {
+function sanitizeMessages(raw: unknown): LoopCheckpoint['messages'] {
   if (!Array.isArray(raw)) {
     throw new CheckpointValidationError('messages must be array');
   }
@@ -219,11 +219,7 @@ function sanitizeLoop(raw: unknown): AgentLoopState {
       if (!act) continue;
       const status = isActResultStatus(h.status) ? h.status : undefined;
       const ok =
-        typeof h.ok === 'boolean'
-          ? h.ok
-          : status
-            ? status !== 'failed'
-            : false;
+        typeof h.ok === 'boolean' ? h.ok : status ? status !== 'failed' : false;
       history.push({
         act,
         ok,
@@ -272,11 +268,7 @@ function sanitizeAct(raw: unknown): AgentAct | null {
   return act;
 }
 
-function asNonEmptyString(
-  value: unknown,
-  field: string,
-  max: number,
-): string {
+function asNonEmptyString(value: unknown, field: string, max: number): string {
   if (typeof value !== 'string' || !value.trim()) {
     throw new CheckpointValidationError(`${field} required`);
   }

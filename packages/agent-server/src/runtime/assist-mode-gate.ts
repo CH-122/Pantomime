@@ -43,9 +43,7 @@ export function resolveAssistMode(request: ChatRequest): AssistMode | null {
   if (fromClarification) return fromClarification;
 
   // 续跑时 goal 可能带「（用户补充：协助操作）」
-  const fromMessage = parseAssistMode(
-    extractSupplement(request.message || ''),
-  );
+  const fromMessage = parseAssistMode(extractSupplement(request.message || ''));
   if (fromMessage) return fromMessage;
 
   return null;
@@ -76,8 +74,7 @@ export function shouldAskAssistMode(request: ChatRequest): boolean {
 }
 
 export function buildAssistModeAskResponse(): ChatResponse {
-  const question =
-    '你是想「看操作路径说明」，还是「由我协助在页面上操作」？';
+  const question = '你是想「看操作路径说明」，还是「由我协助在页面上操作」？';
   return {
     decision: {
       type: 'ask',

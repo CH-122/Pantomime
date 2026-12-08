@@ -11,10 +11,7 @@ import type {
 import { featureIdFromTitle } from './feature-id';
 import { filterIllegalEdges } from './ia-graph';
 import { clampConfidence, derivePriority } from './priority';
-import {
-  appendConstraintToSummary,
-  isRuleOrControlNoise,
-} from './rule-noise';
+import { appendConstraintToSummary, isRuleOrControlNoise } from './rule-noise';
 
 export interface ExtractBundle {
   graph: KnowledgeFeatureGraph;
@@ -92,7 +89,10 @@ export function normalizeChunkExtract(
               hintedPath,
               verified: false as const,
               sourceDocumentIds: [documentId],
-              quote: String(row.quote || '').trim().slice(0, 240) || undefined,
+              quote:
+                String(row.quote || '')
+                  .trim()
+                  .slice(0, 240) || undefined,
             },
           ]
         : undefined;
@@ -192,11 +192,7 @@ export function normalizeChunkExtract(
         preferredTo = childKindForContains(from.kind);
         to = pickByTitle(byTitle, toTitle, preferredTo);
       }
-      if (
-        from &&
-        to &&
-        !(from.kind === 'module' && to.kind === 'feature')
-      ) {
+      if (from && to && !(from.kind === 'module' && to.kind === 'feature')) {
         const refinedFrom = pickByTitle(
           byTitle,
           fromTitle,
@@ -297,7 +293,9 @@ function applyDroppedConstraints(
 }
 
 function parseNodeKind(value: unknown): KnowledgeNodeKind | null {
-  const v = String(value || '').trim().toLowerCase();
+  const v = String(value || '')
+    .trim()
+    .toLowerCase();
   if (v === 'module' || v === 'page' || v === 'feature') return v;
   return null;
 }
@@ -306,8 +304,7 @@ export function nodeIdForKind(
   kind: KnowledgeNodeKind,
   featureId: string,
 ): string {
-  const prefix =
-    kind === 'module' ? 'mod' : kind === 'page' ? 'page' : 'feat';
+  const prefix = kind === 'module' ? 'mod' : kind === 'page' ? 'page' : 'feat';
   return `${prefix}:${featureId}`;
 }
 
@@ -321,17 +318,15 @@ function stubKindForEndpoint(
     return childKindForContains(other.kind);
   }
   // related / depends_on / prerequisite：缺端按 module stub
-  if (
-    rel === 'related' ||
-    rel === 'depends_on' ||
-    rel === 'prerequisite'
-  ) {
+  if (rel === 'related' || rel === 'depends_on' || rel === 'prerequisite') {
     return 'module';
   }
   return 'feature';
 }
 
-function parentKindForContains(childKind: KnowledgeNodeKind): KnowledgeNodeKind {
+function parentKindForContains(
+  childKind: KnowledgeNodeKind,
+): KnowledgeNodeKind {
   if (childKind === 'feature') return 'page';
   if (childKind === 'page') return 'module';
   return 'module';
@@ -371,7 +366,8 @@ function mergeNodesSameKind(
   incoming: KnowledgeGraphNode,
 ): void {
   existing.confidence = Math.max(existing.confidence, incoming.confidence);
-  if (!existing.summary && incoming.summary) existing.summary = incoming.summary;
+  if (!existing.summary && incoming.summary)
+    existing.summary = incoming.summary;
   existing.routes = mergeRoutes(existing.routes, incoming.routes);
   existing.evidence = [
     ...(existing.evidence ?? []),

@@ -20,7 +20,9 @@ export class KnowledgeStorageService {
   ): Promise<{ storagePath: string; absolutePath: string }> {
     const dir = join(this.rootDir(), platformId);
     await mkdir(dir, { recursive: true });
-    const safe = originalName.replace(/[^\w.\u4e00-\u9fff-]+/g, '_').slice(0, 120);
+    const safe = originalName
+      .replace(/[^\w.\u4e00-\u9fff-]+/g, '_')
+      .slice(0, 120);
     const filename = `${Date.now()}-${randomUUID().slice(0, 8)}-${safe}`;
     const absolutePath = join(dir, filename);
     await writeFile(absolutePath, buffer);

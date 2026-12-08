@@ -5,10 +5,7 @@ import type {
   PageRegionAction,
   PageSnapshot,
 } from '@pantomime/agent-protocol';
-import {
-  inferIconActionLabel,
-  withSectionContext,
-} from './iconActionName';
+import { inferIconActionLabel, withSectionContext } from './iconActionName';
 
 const UID_ATTR = 'data-agent-uid';
 const MAX_REGIONS = 24;
@@ -215,7 +212,8 @@ function resolveActionMeta(el: HTMLElement): string | null {
 
   // 结构收录：可点 / 短文案 / 工具条 class；文案原样交给 agent，不做词表过滤
   const interactive = looksInteractive(el);
-  const shortText = text.length >= 1 && text.length <= 16 && !/^[+\-＋]+$/.test(text);
+  const shortText =
+    text.length >= 1 && text.length <= 16 && !/^[+\-＋]+$/.test(text);
   const classy = ACTION_CLASS_HINT.test(cls);
   const iconLabel = inferIconActionLabel(el);
 
@@ -359,11 +357,11 @@ function hasHiddenActionChild(card: HTMLElement): boolean {
 
 function resolveRegionName(el: HTMLElement): string {
   const labelled =
-    el.getAttribute('aria-label') ||
-    el.getAttribute('title') ||
-    '';
+    el.getAttribute('aria-label') || el.getAttribute('title') || '';
   if (labelled.trim()) return clip(labelled.trim(), 48);
-  const heading = el.querySelector('h1,h2,h3,h4,h5,h6,[class*="title"],[class*="name"]');
+  const heading = el.querySelector(
+    'h1,h2,h3,h4,h5,h6,[class*="title"],[class*="name"]',
+  );
   if (heading) {
     const t = (heading.textContent || '').replace(/\s+/g, ' ').trim();
     if (t.length >= 2) return clip(t, 48);

@@ -20,19 +20,13 @@ export function promoteEntryClickToNavigate(
   if (act.action !== 'click' || !act.uid) return response;
 
   // 已在目标页 / 表单已开：页内 click 保持 click
-  if (
-    iaNavPrior?.onTargetRoute === true ||
-    iaNavPrior?.onTargetForm === true
-  ) {
+  if (iaNavPrior?.onTargetRoute === true || iaNavPrior?.onTargetForm === true) {
     return response;
   }
 
   if (!looksLikeEntryNavigation(act, iaNavPrior)) return response;
 
-  const route =
-    act.route ||
-    matchEntryRoute(act, iaNavPrior) ||
-    undefined;
+  const route = act.route || matchEntryRoute(act, iaNavPrior) || undefined;
 
   if (response.decision.type !== 'act') return response;
   return {

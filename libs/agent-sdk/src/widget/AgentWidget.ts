@@ -219,10 +219,7 @@ interface PanelEdges {
 
 function fabToPanelEdges(fab: WidgetPosition): PanelEdges {
   const anchorRight = fab.left + FAB_SIZE / 2 >= window.innerWidth / 2;
-  const bottom = Math.max(
-    VIEW_MARGIN,
-    window.innerHeight - fab.top - FAB_SIZE,
-  );
+  const bottom = Math.max(VIEW_MARGIN, window.innerHeight - fab.top - FAB_SIZE);
   return {
     left: anchorRight ? 'auto' : Math.max(VIEW_MARGIN, fab.left),
     right: anchorRight
@@ -617,14 +614,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     if (next.left !== current.left || next.top !== current.top) {
       setSurfacePos(next);
     }
-  }, [
-    open,
-    dragging,
-    panelEdges,
-    messages.length,
-    pendingAct,
-    statusText,
-  ]);
+  }, [open, dragging, panelEdges, messages.length, pendingAct, statusText]);
 
   function isMessagesNearBottom(el: HTMLElement, thresholdPx = 56): boolean {
     return el.scrollHeight - el.scrollTop - el.clientHeight <= thresholdPx;
@@ -1383,9 +1373,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
             updateMessage(
               botId,
               text,
-              extra?.choices
-                ? { choices: extra.choices }
-                : { choices: null },
+              extra?.choices ? { choices: extra.choices } : { choices: null },
             );
             return botId;
           }
@@ -1408,7 +1396,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           !forceFullSnapshot &&
           Boolean(
             lastSnapshotFingerprint &&
-              snapshot.fingerprint === lastSnapshotFingerprint,
+            snapshot.fingerprint === lastSnapshotFingerprint,
           );
         const wireSnapshot = toWireSnapshot(snapshot, { reuse: snapshotReuse });
 
@@ -1591,8 +1579,7 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           }
 
           // 操作步骤用活动行展示（类 tool use），不占对话气泡
-          const stepText =
-            reply?.trim() || narrateStep(decision.act);
+          const stepText = reply?.trim() || narrateStep(decision.act);
           ensureActivity(decision.act.action, stepText);
 
           const risk =
@@ -1841,15 +1828,13 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
     return null;
   }
 
-  async function handleAssistChoice(
-    messageId: string,
-    choice: AskChoice,
-  ) {
+  async function handleAssistChoice(messageId: string, choice: AskChoice) {
     if (busy) return;
     const prev = handoffRef.current;
     if (!prev?.active || !prev.goal) return;
 
-    const mode = parseAssistModeChoice(choice.id) ?? parseAssistModeChoice(choice.label);
+    const mode =
+      parseAssistModeChoice(choice.id) ?? parseAssistModeChoice(choice.label);
     if (!mode) return;
 
     clearMessageChoices(messageId);
@@ -2195,179 +2180,179 @@ export function AgentWidget(props: AgentWidgetProps): ReactElement {
           onWheel: onMessagesUserScrollIntent,
           onTouchStart: onMessagesUserScrollIntent,
         },
-      messages.map((msg) => {
-        if (msg.role === 'activity') {
-          const toolKey = msg.tool || 'action';
-          const toolLabel = activityToolLabel(toolKey);
+        messages.map((msg) => {
+          if (msg.role === 'activity') {
+            const toolKey = msg.tool || 'action';
+            const toolLabel = activityToolLabel(toolKey);
+            return createElement(
+              'div',
+              {
+                key: msg.id,
+                className: 'agent-widget__activity',
+                'data-tool': toolKey,
+                title: msg.text || toolLabel,
+              },
+              createElement(
+                'span',
+                {
+                  className: 'agent-widget__activity-rail',
+                  'aria-hidden': true,
+                },
+                createElement('span', {
+                  className: 'agent-widget__activity-dot',
+                }),
+              ),
+              createElement(
+                'div',
+                { className: 'agent-widget__activity-body' },
+                msg.text
+                  ? createElement(
+                      'span',
+                      { className: 'agent-widget__activity-detail' },
+                      msg.text,
+                    )
+                  : createElement(
+                      'span',
+                      { className: 'agent-widget__activity-detail' },
+                      toolLabel,
+                    ),
+                msg.text
+                  ? createElement(
+                      'span',
+                      { className: 'agent-widget__activity-tool' },
+                      toolLabel,
+                    )
+                  : null,
+              ),
+            );
+          }
+
+          const isStreamingBot =
+            msg.role === 'bot' && streamingBotIdRef.current === msg.id;
+          const useMarkdown =
+            msg.role === 'bot' && Boolean(msg.text) && !isStreamingBot;
+          let body: string | ReactElement = msg.text;
+          if (msg.role === 'bot' && !msg.text && isStreamingBot) {
+            body = createElement(
+              'span',
+              { className: 'agent-widget__typing', 'aria-label': '正在输入' },
+              createElement('i'),
+              createElement('i'),
+              createElement('i'),
+            );
+          } else if (useMarkdown) {
+            body = createElement('div', {
+              className: 'agent-widget__md',
+              dangerouslySetInnerHTML: { __html: renderMarkdown(msg.text) },
+            });
+          }
+          const canCopy =
+            (msg.role === 'user' || msg.role === 'bot') &&
+            Boolean(msg.text?.trim()) &&
+            !isStreamingBot;
           return createElement(
             'div',
             {
               key: msg.id,
-              className: 'agent-widget__activity',
-              'data-tool': toolKey,
-              title: msg.text || toolLabel,
+              className: [
+                'agent-widget__turn',
+                `agent-widget__turn--${msg.role}`,
+              ].join(' '),
             },
-            createElement(
-              'span',
-              {
-                className: 'agent-widget__activity-rail',
-                'aria-hidden': true,
-              },
-              createElement('span', {
-                className: 'agent-widget__activity-dot',
-              }),
-            ),
             createElement(
               'div',
-              { className: 'agent-widget__activity-body' },
-              msg.text
-                ? createElement(
-                    'span',
-                    { className: 'agent-widget__activity-detail' },
-                    msg.text,
-                  )
-                : createElement(
-                    'span',
-                    { className: 'agent-widget__activity-detail' },
-                    toolLabel,
-                  ),
-              msg.text
-                ? createElement(
-                    'span',
-                    { className: 'agent-widget__activity-tool' },
-                    toolLabel,
-                  )
-                : null,
-            ),
-          );
-        }
-
-        const isStreamingBot =
-          msg.role === 'bot' && streamingBotIdRef.current === msg.id;
-        const useMarkdown =
-          msg.role === 'bot' && Boolean(msg.text) && !isStreamingBot;
-        let body: string | ReactElement = msg.text;
-        if (msg.role === 'bot' && !msg.text && isStreamingBot) {
-          body = createElement(
-            'span',
-            { className: 'agent-widget__typing', 'aria-label': '正在输入' },
-            createElement('i'),
-            createElement('i'),
-            createElement('i'),
-          );
-        } else if (useMarkdown) {
-          body = createElement('div', {
-            className: 'agent-widget__md',
-            dangerouslySetInnerHTML: { __html: renderMarkdown(msg.text) },
-          });
-        }
-        const canCopy =
-          (msg.role === 'user' || msg.role === 'bot') &&
-          Boolean(msg.text?.trim()) &&
-          !isStreamingBot;
-        return createElement(
-          'div',
-          {
-            key: msg.id,
-            className: [
-              'agent-widget__turn',
-              `agent-widget__turn--${msg.role}`,
-            ].join(' '),
-          },
-          createElement(
-            'div',
-            {
-              className: [
-                'agent-widget__msg',
-                `agent-widget__msg--${msg.role}`,
-                isStreamingBot && !msg.text ? 'agent-widget__msg--typing' : '',
-                isStreamingBot && msg.text
-                  ? 'agent-widget__msg--streaming'
-                  : '',
-                useMarkdown ? 'agent-widget__msg--md' : '',
-              ]
-                .filter(Boolean)
-                .join(' '),
-            },
-            body,
-          ),
-          canCopy
-            ? createElement(
-                'button',
-                {
-                  type: 'button',
-                  className: 'agent-widget__msg-copy',
-                  title: copiedMsgId === msg.id ? '已复制' : '复制',
-                  'aria-label': copiedMsgId === msg.id ? '已复制' : '复制消息',
-                  onClick: (e: { stopPropagation: () => void }) => {
-                    e.stopPropagation();
-                    copyMessage(msg);
-                  },
-                },
-                copiedMsgId === msg.id ? '已复制' : '复制',
-              )
-            : null,
-          msg.role === 'bot' &&
-            msg.choices &&
-            msg.choices.length > 0 &&
-            !busy
-            ? createElement(
-                'div',
-                {
-                  key: `${msg.id}-choices`,
-                  className: 'agent-widget__choices',
-                },
-                ...msg.choices.map((choice, index) =>
-                  createElement(
-                    'button',
-                    {
-                      key: `${msg.id}-${choice.id}`,
-                      type: 'button',
-                      className: [
-                        'agent-widget__choice',
-                        index === 0
-                          ? 'agent-widget__choice--primary'
-                          : 'agent-widget__choice--secondary',
-                      ].join(' '),
-                      disabled: busy,
-                      onClick: (e: { stopPropagation: () => void }) => {
-                        e.stopPropagation();
-                        void handleAssistChoice(msg.id, choice);
-                      },
-                    },
-                    choice.label,
-                  ),
-                ),
-              )
-            : null,
-        );
-      }),
-      statusText
-        ? createElement(
-            'div',
-            {
-              key: 'status',
-              className: 'agent-widget__status',
-              role: 'status',
-              'aria-live': 'polite',
-            },
-            createElement(
-              'span',
               {
-                className: 'agent-widget__status-rail',
-                'aria-hidden': true,
+                className: [
+                  'agent-widget__msg',
+                  `agent-widget__msg--${msg.role}`,
+                  isStreamingBot && !msg.text
+                    ? 'agent-widget__msg--typing'
+                    : '',
+                  isStreamingBot && msg.text
+                    ? 'agent-widget__msg--streaming'
+                    : '',
+                  useMarkdown ? 'agent-widget__msg--md' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' '),
               },
-              createElement('span', {
-                className: 'agent-widget__status-spin',
-              }),
+              body,
             ),
-            createElement(
-              'span',
-              { className: 'agent-widget__status-text' },
-              statusText,
-            ),
-          )
-        : null,
+            canCopy
+              ? createElement(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'agent-widget__msg-copy',
+                    title: copiedMsgId === msg.id ? '已复制' : '复制',
+                    'aria-label':
+                      copiedMsgId === msg.id ? '已复制' : '复制消息',
+                    onClick: (e: { stopPropagation: () => void }) => {
+                      e.stopPropagation();
+                      copyMessage(msg);
+                    },
+                  },
+                  copiedMsgId === msg.id ? '已复制' : '复制',
+                )
+              : null,
+            msg.role === 'bot' && msg.choices && msg.choices.length > 0 && !busy
+              ? createElement(
+                  'div',
+                  {
+                    key: `${msg.id}-choices`,
+                    className: 'agent-widget__choices',
+                  },
+                  ...msg.choices.map((choice, index) =>
+                    createElement(
+                      'button',
+                      {
+                        key: `${msg.id}-${choice.id}`,
+                        type: 'button',
+                        className: [
+                          'agent-widget__choice',
+                          index === 0
+                            ? 'agent-widget__choice--primary'
+                            : 'agent-widget__choice--secondary',
+                        ].join(' '),
+                        disabled: busy,
+                        onClick: (e: { stopPropagation: () => void }) => {
+                          e.stopPropagation();
+                          void handleAssistChoice(msg.id, choice);
+                        },
+                      },
+                      choice.label,
+                    ),
+                  ),
+                )
+              : null,
+          );
+        }),
+        statusText
+          ? createElement(
+              'div',
+              {
+                key: 'status',
+                className: 'agent-widget__status',
+                role: 'status',
+                'aria-live': 'polite',
+              },
+              createElement(
+                'span',
+                {
+                  className: 'agent-widget__status-rail',
+                  'aria-hidden': true,
+                },
+                createElement('span', {
+                  className: 'agent-widget__status-spin',
+                }),
+              ),
+              createElement(
+                'span',
+                { className: 'agent-widget__status-text' },
+                statusText,
+              ),
+            )
+          : null,
       ),
       showJumpBottom
         ? createElement(

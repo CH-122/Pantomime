@@ -1,9 +1,7 @@
 import type { ChatResponse, PageSnapshot } from '@pantomime/agent-protocol';
 
 /** 基于 a11y 快照回答「当前页有什么」——含正文，不只按钮 */
-export function describePageFromSnapshot(
-  snapshot: PageSnapshot,
-): ChatResponse {
+export function describePageFromSnapshot(snapshot: PageSnapshot): ChatResponse {
   const title = snapshot.title || '未命名页面';
   const route = snapshot.route || '(未知路由)';
 
@@ -28,9 +26,7 @@ export function describePageFromSnapshot(
   const content = uniqueNames(
     (snapshot.textOutline && snapshot.textOutline.length
       ? snapshot.textOutline
-      : snapshot.tree
-          .filter((n) => n.category === 'content')
-          .map((n) => n.name)
+      : snapshot.tree.filter((n) => n.category === 'content').map((n) => n.name)
     ).filter((n) => n && !n.startsWith('#')),
   );
   const buttons = uniqueNames(

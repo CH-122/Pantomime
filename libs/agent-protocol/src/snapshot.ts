@@ -37,12 +37,7 @@ export interface A11yNode {
   name: string;
   value?: string;
   states?: Array<
-    | 'disabled'
-    | 'checked'
-    | 'expanded'
-    | 'selected'
-    | 'required'
-    | 'readonly'
+    'disabled' | 'checked' | 'expanded' | 'selected' | 'required' | 'readonly'
   >;
   /** DOM 深度，帮助理解层级 */
   depth?: number;
@@ -119,12 +114,7 @@ export interface PageSnapshot {
 
 /** 单步动作（Observe → Act → Observe） */
 export type AgentActAction =
-  | 'click'
-  | 'fill'
-  | 'navigate'
-  | 'hostInvoke'
-  | 'waitFor'
-  | 'hover';
+  'click' | 'fill' | 'navigate' | 'hostInvoke' | 'waitFor' | 'hover';
 
 export interface AgentAct {
   action: AgentActAction;

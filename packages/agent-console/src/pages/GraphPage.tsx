@@ -112,8 +112,10 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
 
   useEffect(() => {
     return () => {
-      if (clickTimerRef.current != null) window.clearTimeout(clickTimerRef.current);
-      if (resizeTimerRef.current != null) window.clearTimeout(resizeTimerRef.current);
+      if (clickTimerRef.current != null)
+        window.clearTimeout(clickTimerRef.current);
+      if (resizeTimerRef.current != null)
+        window.clearTimeout(resizeTimerRef.current);
     };
   }, []);
 
@@ -217,12 +219,7 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
         downstreamIds: new Set<string>(),
       };
     }
-    return deriveScene(
-      source,
-      view.policy,
-      view.reveal,
-      view.selection,
-    );
+    return deriveScene(source, view.policy, view.reveal, view.selection);
   }, [source, view]);
 
   const g6Data = useMemo((): GraphData => {
@@ -255,7 +252,11 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
   }, [scene]);
 
   const structureKey = useMemo(
-    () => scene.nodes.map((n) => n.id).sort().join('|'),
+    () =>
+      scene.nodes
+        .map((n) => n.id)
+        .sort()
+        .join('|'),
     [scene.nodes],
   );
   structureKeyRef.current = structureKey;
@@ -290,10 +291,7 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
       const target = e.target;
       if (!(target instanceof Node)) return;
       if (menuPanelRef.current?.contains(target)) return;
-      if (
-        target instanceof Element &&
-        target.closest('.pm-graph-node-menu')
-      ) {
+      if (target instanceof Element && target.closest('.pm-graph-node-menu')) {
         return;
       }
       dispatch({ type: 'CloseMenu' });
@@ -379,8 +377,7 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
             if (data?.needsReview) return 3;
             return 2;
           },
-          opacity: (d: NodeData) =>
-            sceneNode(d)?.visual === 'dim' ? 0.22 : 1,
+          opacity: (d: NodeData) => (sceneNode(d)?.visual === 'dim' ? 0.22 : 1),
           labelText: (d: NodeData) => {
             const data = sceneNode(d);
             const title = data?.title ?? '';
@@ -654,8 +651,7 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
     : selectedMention
       ? 'page'
       : null;
-  const selectedPage =
-    selectedKind === 'page' ? selectedFeature : undefined;
+  const selectedPage = selectedKind === 'page' ? selectedFeature : undefined;
   const selectedModuleOrFeature =
     selectedFeature && selectedKind !== 'page' ? selectedFeature : undefined;
 
@@ -703,8 +699,7 @@ export function GraphPage({ system }: { system: ConnectedSystem }) {
       });
   }, [source, selectedId, focusAllowed]);
 
-  const focusTitle =
-    focus && source ? resolveTitle(source, focus.id) : null;
+  const focusTitle = focus && source ? resolveTitle(source, focus.id) : null;
 
   function setLayer(key: keyof LayerVisibility, on: boolean) {
     dispatch({ type: 'SetLayer', key, on });
@@ -1664,10 +1659,7 @@ function RelationList({
   );
 }
 
-function seedClusterPositions(
-  data: GraphData,
-  onlyMissing = false,
-): GraphData {
+function seedClusterPositions(data: GraphData, onlyMissing = false): GraphData {
   const nodes = data.nodes ?? [];
   if (nodes.length === 0) return data;
 
@@ -1714,8 +1706,7 @@ function seedClusterPositions(
       const cx = Math.cos(angle) * radius;
       const cy = Math.sin(angle) * radius;
       const mem = memberIndex.get(n.id) ?? { i: 0, n: 1 };
-      const localAngle =
-        mem.n <= 1 ? 0 : (mem.i / mem.n) * Math.PI * 2 + angle;
+      const localAngle = mem.n <= 1 ? 0 : (mem.i / mem.n) * Math.PI * 2 + angle;
       const localR = mem.n <= 1 ? 0 : 56 + mem.n * 8;
       return {
         ...n,

@@ -227,10 +227,7 @@ export function buildSource(
     const from = featureById.get(e.from);
     const to = featureById.get(e.to);
     if (!from || !to) return false;
-    return isDisplayContainsAllowed(
-      resolveNodeKind(from),
-      resolveNodeKind(to),
-    );
+    return isDisplayContainsAllowed(resolveNodeKind(from), resolveNodeKind(to));
   });
   const filteredMentions =
     mode === 'published'
@@ -272,7 +269,10 @@ export function collectContainsClosure(
   return out;
 }
 
-export function allowedIds(source: GraphSource, policy: GraphPolicy): Set<string> | null {
+export function allowedIds(
+  source: GraphSource,
+  policy: GraphPolicy,
+): Set<string> | null {
   if (!policy.focus) return null;
   if (policy.focus.kind === 'module') {
     return collectContainsClosure(policy.focus.id, source.containsChildren);

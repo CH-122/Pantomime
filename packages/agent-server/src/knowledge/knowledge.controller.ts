@@ -100,7 +100,9 @@ export class KnowledgeController {
     if (!file?.buffer) {
       throw new BadRequestException('缺少 file 字段');
     }
-    const documentRole = parseDocumentRole(documentRoleRaw ?? documentRoleQuery);
+    const documentRole = parseDocumentRole(
+      documentRoleRaw ?? documentRoleQuery,
+    );
     return this.knowledge.uploadDocument({
       platformId,
       filename: decodeUploadFilename(file.originalname || 'upload.bin'),

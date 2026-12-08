@@ -19,12 +19,10 @@ const GOAL_CREATE =
 const GOAL_UPDATE =
   /修改|更改|编辑|改成|改为|更新|换成|替换|全部替换|覆盖|重写|完善|润色|改写|把.+改|edit|update|change|modify|rename|replace/i;
 /** 目标侧：表达「删除」 */
-const GOAL_DELETE =
-  /删除|移除|去掉|删掉|清除一条|delete|remove/i;
+const GOAL_DELETE = /删除|移除|去掉|删掉|清除一条|delete|remove/i;
 
 /** 控件名：新增类入口（含「添加（语言/技能）」） */
-const CTRL_CREATE =
-  /添加|新增|新建|创建|\+|＋|plus|add|create|new(?!\s*page)/i;
+const CTRL_CREATE = /添加|新增|新建|创建|\+|＋|plus|add|create|new(?!\s*page)/i;
 /** 控件名：编辑类 */
 const CTRL_UPDATE = /编辑|修改|更改|改|edit|modify|update|pencil/i;
 /** 控件名：删除类 */
@@ -199,10 +197,7 @@ export function mutationScoreDelta(
   return 0;
 }
 
-function resolveActControlName(
-  request: ChatRequest,
-  act: AgentAct,
-): string {
+function resolveActControlName(request: ChatRequest, act: AgentAct): string {
   if (!act.uid) return act.description || '';
   const tree = request.context?.snapshot?.tree ?? [];
   const node = tree.find((n) => n.uid === act.uid);

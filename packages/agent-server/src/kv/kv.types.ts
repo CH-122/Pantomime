@@ -31,10 +31,7 @@ export function iaNavPriorKey(
   return `pantomime:ia-nav:${platformId}:${sessionId}:${task}`;
 }
 
-export function convSummaryKey(
-  platformId: string,
-  sessionId: string,
-): string {
+export function convSummaryKey(platformId: string, sessionId: string): string {
   return `pantomime:conv-summary:${platformId}:${sessionId}`;
 }
 

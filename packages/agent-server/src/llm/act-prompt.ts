@@ -8,10 +8,7 @@ import {
   conversationBlock,
   type CompactConversation,
 } from './conversation-memory';
-import {
-  inferMutationMode,
-  mutationModeLabel,
-} from './mutation-mode';
+import { inferMutationMode, mutationModeLabel } from './mutation-mode';
 
 /** 系统提示：在已判定意图下做 answer 或单步 act */
 export function buildActSystemPrompt(intent: RouteIntent): string {

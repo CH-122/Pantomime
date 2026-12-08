@@ -108,10 +108,7 @@ function classifyEdgeOrMention(
     | Pick<KnowledgePageMention, 'priority' | 'reviewStatus'>,
 ): DocumentExtractChangeKind {
   if (!before) return 'created';
-  if (
-    before.reviewStatus === 'accepted' &&
-    after.reviewStatus === 'accepted'
-  ) {
+  if (before.reviewStatus === 'accepted' && after.reviewStatus === 'accepted') {
     return 'reinforced';
   }
   if (
@@ -223,7 +220,9 @@ export function diffDraftExtractImpact(
   };
 }
 
-export function cloneExtractBundle(bundle: ExtractBundleLike): ExtractBundleLike {
+export function cloneExtractBundle(
+  bundle: ExtractBundleLike,
+): ExtractBundleLike {
   return {
     graph: {
       nodes: bundle.graph.nodes.map((n) => ({

@@ -1,13 +1,6 @@
 import type { ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import {
-  Breadcrumb,
-  Layout,
-  Menu,
-  Tag,
-  Typography,
-  theme,
-} from 'antd';
+import { Breadcrumb, Layout, Menu, Tag, Typography, theme } from 'antd';
 import {
   ApartmentOutlined,
   ArrowLeftOutlined,

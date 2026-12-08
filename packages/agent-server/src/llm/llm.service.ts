@@ -45,10 +45,7 @@ import {
   maybeUpgradeGiveUpToEnrich,
 } from './enrich-needed';
 import { applyExploreFallback } from './explore-fallback';
-import {
-  applyMutationModeGuard,
-  inferMutationMode,
-} from './mutation-mode';
+import { applyMutationModeGuard, inferMutationMode } from './mutation-mode';
 import { promoteEntryClickToNavigate } from './nav-step';
 import {
   applyRepeatActGuard,
@@ -377,11 +374,7 @@ export class LlmService {
       this.logger.log('放弃改升级：改为 enrich 深扫');
       return { intent: finalIntent, response: enriched };
     }
-    const guarded = applyMutationModeGuard(
-      request,
-      finalIntent,
-      normalized,
-    );
+    const guarded = applyMutationModeGuard(request, finalIntent, normalized);
     if (guarded !== normalized) {
       this.logger.log(
         `变更形态守卫：mutationMode=${inferMutationMode(request.message)} 纠正冲突入口`,
@@ -391,16 +384,10 @@ export class LlmService {
     if (repeatGuarded !== guarded) {
       this.logger.log('连点守卫：同一 uid 已试过，改为换控件或追问');
     }
-    const explored = applyExploreFallback(
-      request,
-      finalIntent,
-      repeatGuarded,
-      {
-        arrived:
-          iaNavPrior?.onTargetRoute === true ||
-          iaNavPrior?.onTargetForm === true,
-      },
-    );
+    const explored = applyExploreFallback(request, finalIntent, repeatGuarded, {
+      arrived:
+        iaNavPrior?.onTargetRoute === true || iaNavPrior?.onTargetForm === true,
+    });
     if (explored !== repeatGuarded) {
       this.logger.log('探索兜底：将过早结论改为主动 hover/click 尝试');
     }
@@ -666,7 +653,10 @@ function normalizeAct(
       .flatMap((r) => r.actions)
       .find((a) => a.uid === act.uid)?.parentUid;
     const parentUid = parentFromTree || parentFromRegion;
-    if (parentUid && (action === 'click' || action === 'hover' || action === 'navigate')) {
+    if (
+      parentUid &&
+      (action === 'click' || action === 'hover' || action === 'navigate')
+    ) {
       act.args = { ...(act.args ?? {}), parentUid };
     }
   }
@@ -675,7 +665,8 @@ function normalizeAct(
 }
 
 function normalizeSensitivity(value: unknown): Sensitivity {
-  if (value === 'confirm' || value === 'forbid' || value === 'none') return value;
+  if (value === 'confirm' || value === 'forbid' || value === 'none')
+    return value;
   return 'none';
 }
 
@@ -776,10 +767,7 @@ function elevateActSensitivity(
   return 'none';
 }
 
-function resolveControlName(
-  request: ChatRequest,
-  uid?: string,
-): string {
+function resolveControlName(request: ChatRequest, uid?: string): string {
   if (!uid) return '';
   const tree = request.context?.snapshot?.tree ?? [];
   const node = tree.find((n) => n.uid === uid);
@@ -826,8 +814,7 @@ function ensureActConfirmFlags(
       act,
       confirmRequired: true,
       confirmMessage:
-        response.decision.confirmMessage ||
-        buildConfirmMessage(act, request),
+        response.decision.confirmMessage || buildConfirmMessage(act, request),
     },
   };
 }

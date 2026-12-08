@@ -52,13 +52,7 @@ export function projectSnapshotForPrompt(
   let outlineMax = opts.maxOutline;
   let forest = buildForest(nodes);
 
-  let projected = buildProjected(
-    snapshot,
-    forest,
-    nameLen,
-    outlineMax,
-    opts,
-  );
+  let projected = buildProjected(snapshot, forest, nameLen, outlineMax, opts);
   let size = jsonSize(projected);
 
   while (size > opts.charBudget && nameLen > 40) {
@@ -208,11 +202,7 @@ function formatForest(forest: BuildNode[], nameLen: number): string {
   return lines.join('\n');
 }
 
-function formatNodeLine(
-  n: A11yNode,
-  nameLen: number,
-  depth: number,
-): string {
+function formatNodeLine(n: A11yNode, nameLen: number, depth: number): string {
   const indent = '  '.repeat(depth);
   const role = n.role || 'generic';
   const name = clip((n.name || '').replace(/"/g, "'"), nameLen);
@@ -302,14 +292,20 @@ function buildForest(nodes: A11yNode[]): BuildNode[] {
     if (n.parentUid && byUid.has(n.parentUid) && n.parentUid !== n.uid) {
       byUid.get(n.parentUid)!.children.push(cur);
       attached.add(n.uid);
-      while (stack.length && (stack[stack.length - 1]!.node.depth ?? 0) >= depth) {
+      while (
+        stack.length &&
+        (stack[stack.length - 1]!.node.depth ?? 0) >= depth
+      ) {
         stack.pop();
       }
       stack.push(cur);
       continue;
     }
 
-    while (stack.length && (stack[stack.length - 1]!.node.depth ?? 0) >= depth) {
+    while (
+      stack.length &&
+      (stack[stack.length - 1]!.node.depth ?? 0) >= depth
+    ) {
       stack.pop();
     }
     if (stack.length) {
@@ -365,17 +361,17 @@ function pruneBuildForest(
 function isActionLike(n: A11yNode): boolean {
   return Boolean(
     n.category === 'action' ||
-      n.clickable ||
-      n.hiddenUntilHover ||
-      n.role === 'textbox' ||
-      n.role === 'combobox' ||
-      n.role === 'checkbox' ||
-      n.role === 'switch' ||
-      n.role === 'radio' ||
-      n.role === 'tab' ||
-      n.role === 'menuitem' ||
-      n.role === 'button' ||
-      n.role === 'link',
+    n.clickable ||
+    n.hiddenUntilHover ||
+    n.role === 'textbox' ||
+    n.role === 'combobox' ||
+    n.role === 'checkbox' ||
+    n.role === 'switch' ||
+    n.role === 'radio' ||
+    n.role === 'tab' ||
+    n.role === 'menuitem' ||
+    n.role === 'button' ||
+    n.role === 'link',
   );
 }
 
@@ -387,19 +383,14 @@ function countBuildNodes(nodes: BuildNode[]): number {
   return n;
 }
 
-function walkBuild(
-  nodes: BuildNode[],
-  visit: (n: BuildNode) => void,
-): void {
+function walkBuild(nodes: BuildNode[], visit: (n: BuildNode) => void): void {
   for (const n of nodes) {
     visit(n);
     walkBuild(n.children, visit);
   }
 }
 
-function stripUndefined(
-  obj: Record<string, unknown>,
-): Record<string, unknown> {
+function stripUndefined(obj: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
     if (v !== undefined) out[k] = v;

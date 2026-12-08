@@ -1,14 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import {
-  Alert,
-  Button,
-  Empty,
-  Spin,
-  Splitter,
-  Tag,
-  Typography,
-} from 'antd';
+import { Alert, Button, Empty, Spin, Splitter, Tag, Typography } from 'antd';
 import { ArrowLeftOutlined } from '@ant-design/icons';
 import { MarkdownView } from '../components/MarkdownView';
 import { useSystemContext } from '../context/SystemContext';
@@ -82,8 +74,7 @@ export function DocumentPreviewPage() {
             </Button>
           </Link>
           <Typography.Title level={4} className="mb-0! mt-0!">
-            文档预览{' '}
-            {doc ? <Tag color="blue">{doc.filename}</Tag> : null}
+            文档预览 {doc ? <Tag color="blue">{doc.filename}</Tag> : null}
           </Typography.Title>
           <Typography.Text type="secondary">
             左侧源文件阅读视图 · 右侧解析结果 · 面板可拖拽 / 收起
@@ -92,7 +83,12 @@ export function DocumentPreviewPage() {
       </div>
 
       {error ? (
-        <Alert className="mb-12px shrink-0" type="error" showIcon message={error} />
+        <Alert
+          className="mb-12px shrink-0"
+          type="error"
+          showIcon
+          message={error}
+        />
       ) : null}
 
       {loading ? (

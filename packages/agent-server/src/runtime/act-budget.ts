@@ -1,4 +1,8 @@
-import type { AgentAct, AgentLoopState, ChatResponse } from '@pantomime/agent-protocol';
+import type {
+  AgentAct,
+  AgentLoopState,
+  ChatResponse,
+} from '@pantomime/agent-protocol';
 
 /**
  * 整轮任务最大 act 轮数。
@@ -42,8 +46,7 @@ export function budgetExceededResponse(turn: number): ChatResponse | null {
   if (turn < MAX_TURNS) return null;
   return {
     decision: { type: 'done', summary: '已达最大操作步数' },
-    reply:
-      '这轮操作步数已达上限。你可以再描述一下目标或当前页面情况，我继续。',
+    reply: '这轮操作步数已达上限。你可以再描述一下目标或当前页面情况，我继续。',
   };
 }
 

@@ -68,10 +68,7 @@ export function renderMarkdown(source: string): string {
 
 interface MermaidApi {
   initialize: (config: Record<string, unknown>) => void;
-  render: (
-    id: string,
-    text: string,
-  ) => Promise<{ svg: string }>;
+  render: (id: string, text: string) => Promise<{ svg: string }>;
 }
 
 interface MermaidModule {
@@ -79,8 +76,7 @@ interface MermaidModule {
 }
 
 /** CDN 懒加载，避免把 mermaid 打进宿主单文件（数 MB） */
-const MERMAID_ESM =
-  'https://cdn.jsdelivr.net/npm/mermaid@11.4.1/+esm';
+const MERMAID_ESM = 'https://cdn.jsdelivr.net/npm/mermaid@11.4.1/+esm';
 
 let mermaidReady: Promise<MermaidApi> | null = null;
 
@@ -95,9 +91,7 @@ function loadMermaid(): Promise<MermaidApi> {
 }
 
 /** 在已挂载的消息根节点内把 mermaid 占位换成 SVG */
-export async function enhanceMermaidDiagrams(
-  root: ParentNode,
-): Promise<void> {
+export async function enhanceMermaidDiagrams(root: ParentNode): Promise<void> {
   const nodes = root.querySelectorAll<HTMLElement>('[data-aw-mermaid]');
   if (!nodes.length) return;
 

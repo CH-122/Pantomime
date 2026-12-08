@@ -125,11 +125,7 @@ export class StreamChatService {
   }
 }
 
-function writeData(
-  writer: StreamWriter,
-  type: string,
-  data: unknown,
-) {
+function writeData(writer: StreamWriter, type: string, data: unknown) {
   (writer.write as (part: { type: string; data: unknown }) => void)({
     type,
     data,

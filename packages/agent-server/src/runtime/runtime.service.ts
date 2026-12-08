@@ -58,8 +58,6 @@ function withEngineTag(
 ): string {
   if (process.env.NODE_ENV === 'production') return reply;
   if (!reply) return reply;
-  const intentPart = routed
-    ? ` intent=${routed.intent}@${routed.source}`
-    : '';
+  const intentPart = routed ? ` intent=${routed.intent}@${routed.source}` : '';
   return `${reply}\n\n〔引擎: ${engine}${intentPart}〕`;
 }

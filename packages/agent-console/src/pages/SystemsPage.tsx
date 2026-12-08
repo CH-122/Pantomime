@@ -29,11 +29,7 @@ import {
   type ConnectedSystem,
 } from '../context/SystemContext';
 import { systemPath } from '../navigation';
-import {
-  createPlatform,
-  deletePlatform,
-  updatePlatform,
-} from '../platformApi';
+import { createPlatform, deletePlatform, updatePlatform } from '../platformApi';
 
 export function SystemsPage() {
   const { systems, loading, error, refresh } = useSystemContext();
@@ -78,9 +74,15 @@ export function SystemsPage() {
               <div>{error}</div>
               <Typography.Paragraph type="secondary" className="mb-0! mt-8px!">
                 若表不存在，请在服务器执行{' '}
-                <Typography.Text code>db/init/004_platforms.sql</Typography.Text>
+                <Typography.Text code>
+                  db/init/004_platforms.sql
+                </Typography.Text>
               </Typography.Paragraph>
-              <Button className="mt-8px" size="small" onClick={() => void refresh()}>
+              <Button
+                className="mt-8px"
+                size="small"
+                onClick={() => void refresh()}
+              >
                 重试
               </Button>
             </div>
@@ -92,7 +94,11 @@ export function SystemsPage() {
         {!loading && systems.length === 0 && !error ? (
           <Card>
             <Empty description="还没有对接平台">
-              <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={openCreate}
+              >
                 新建第一个平台
               </Button>
             </Empty>
@@ -319,7 +325,8 @@ function PlatformFormModal({
       {isEdit ? null : (
         <Space direction="vertical" size={4}>
           <Typography.Text type="secondary" className="text-12px!">
-            提示：本地 Demo 可填 id=<Typography.Text code>pantomime</Typography.Text>
+            提示：本地 Demo 可填 id=
+            <Typography.Text code>pantomime</Typography.Text>
           </Typography.Text>
         </Space>
       )}

@@ -1,11 +1,6 @@
 /** 顶层：系统列表；进入某系统后才有子模块 */
 export type SystemSection =
-  | 'overview'
-  | 'requirements'
-  | 'code'
-  | 'graph'
-  | 'advanced'
-  | 'traces';
+  'overview' | 'requirements' | 'code' | 'graph' | 'advanced' | 'traces';
 
 export interface SystemSectionNav {
   id: SystemSection;
@@ -79,12 +74,11 @@ export const SYSTEM_NAV_GROUPS: SystemNavGroup[] = [
   },
 ];
 
-export const SYSTEM_SECTION_NAV: SystemSectionNav[] =
-  SYSTEM_NAV_GROUPS.flatMap((g) => g.items);
-
-export const SYSTEM_SECTIONS = new Set(
-  SYSTEM_SECTION_NAV.map((s) => s.id),
+export const SYSTEM_SECTION_NAV: SystemSectionNav[] = SYSTEM_NAV_GROUPS.flatMap(
+  (g) => g.items,
 );
+
+export const SYSTEM_SECTIONS = new Set(SYSTEM_SECTION_NAV.map((s) => s.id));
 
 export function isSystemSection(value: string): value is SystemSection {
   return SYSTEM_SECTIONS.has(value as SystemSection);
@@ -94,7 +88,10 @@ export function systemsPath(): string {
   return '/';
 }
 
-export function systemPath(systemId: string, section: SystemSection = 'overview') {
+export function systemPath(
+  systemId: string,
+  section: SystemSection = 'overview',
+) {
   return `/systems/${encodeURIComponent(systemId)}/${section}`;
 }
 

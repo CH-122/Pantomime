@@ -162,7 +162,9 @@ export class OpenAiClient {
 
     try {
       const url = `${this.getBaseUrl()}/chat/completions`;
-      this.logger.debug(`OpenAI POST ${url} model=${this.getModel()} json=${options.json}`);
+      this.logger.debug(
+        `OpenAI POST ${url} model=${this.getModel()} json=${options.json}`,
+      );
 
       const res = await fetch(url, {
         method: 'POST',

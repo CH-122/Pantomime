@@ -238,10 +238,9 @@ function buildExtractUserPrompt(
           })
           .join('\n');
 
-  const hintBlock =
-    extractHint?.trim()
-      ? `运营附加说明（优先遵从，勿违背系统规则）：\n${extractHint.trim().slice(0, 4000)}\n`
-      : '';
+  const hintBlock = extractHint?.trim()
+    ? `运营附加说明（优先遵从，勿违背系统规则）：\n${extractHint.trim().slice(0, 4000)}\n`
+    : '';
 
   return `平台：${platform.name}（id=${platform.id}）
 ${desc ? `平台说明：${desc}\n` : ''}${base ? `站点：${base}\n` : ''}
@@ -254,7 +253,9 @@ ${catalogBlock}
 ${chunk.text.slice(0, 6000)}`;
 }
 
-function nodeMergeKey(n: Pick<KnowledgeGraphNode, 'kind' | 'featureId'>): string {
+function nodeMergeKey(
+  n: Pick<KnowledgeGraphNode, 'kind' | 'featureId'>,
+): string {
   return `${n.kind}:${n.featureId}`;
 }
 
@@ -347,9 +348,7 @@ function mergeNodeIntoMap(
   const textConflict =
     existing.title !== node.title ||
     Boolean(
-      existing.summary &&
-        node.summary &&
-        existing.summary !== node.summary,
+      existing.summary && node.summary && existing.summary !== node.summary,
     );
   const conflict = textConflict || kindConflict;
 
@@ -444,11 +443,7 @@ export function mergeIntoDraft(
     const conflict =
       kindConflict ||
       !sameText ||
-      Boolean(
-        prev.summary &&
-          node.summary &&
-          prev.summary !== node.summary,
-      );
+      Boolean(prev.summary && node.summary && prev.summary !== node.summary);
 
     nodeMap.set(key, {
       ...prev,

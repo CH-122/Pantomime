@@ -18,8 +18,7 @@ export type RiskClass =
   | 'hostInvoke'
   | 'sensitive';
 
-const SEND_RE =
-  /发送|提交|submit|send|发表|发布|下单|确认发送|确认提交/i;
+const SEND_RE = /发送|提交|submit|send|发表|发布|下单|确认发送|确认提交/i;
 const DELETE_RE = /删除|移除|清空|注销|delete|remove|unlink/i;
 const PAY_RE = /支付|付款|充值|退款|pay|purchase|checkout|billing/i;
 /** 真跳转/换页；不含「打开编辑」「进入卡片」这类页内探索 */
@@ -115,7 +114,10 @@ function storageKey(platformId: string, sessionId: string): string {
 }
 
 function isRiskClass(value: unknown): value is RiskClass {
-  return typeof value === 'string' && (ALL_RISKS as readonly string[]).includes(value);
+  return (
+    typeof value === 'string' &&
+    (ALL_RISKS as readonly string[]).includes(value)
+  );
 }
 
 export interface SessionConfirmAllowlistOptions {

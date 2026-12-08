@@ -176,11 +176,9 @@ export class RuntimeTraceService {
       typeof (routed as { intent: unknown }).intent === 'string'
         ? (routed as { intent: string }).intent
         : undefined;
-    await this.recordEvent(
-      'intent',
-      intent ? `意图 ${intent}` : '意图',
-      { routed },
-    );
+    await this.recordEvent('intent', intent ? `意图 ${intent}` : '意图', {
+      routed,
+    });
   }
 
   async recordBasis(
@@ -227,9 +225,7 @@ export class RuntimeTraceService {
       regionsTextChars: snap.regionsText?.length ?? 0,
       currentRoute: request.context?.currentRoute,
       loop: leanLoop,
-      argsKeys: request.context?.args
-        ? Object.keys(request.context.args)
-        : [],
+      argsKeys: request.context?.args ? Object.keys(request.context.args) : [],
     };
     if (this.isVerbose()) {
       base.textOutline = snap.textOutline;
@@ -295,15 +291,11 @@ export class RuntimeTraceService {
   }
 
   async recordDecision(response: ChatResponse, engine?: string): Promise<void> {
-    await this.recordEvent(
-      'decision',
-      `decision=${response.decision.type}`,
-      {
-        engine,
-        decision: response.decision,
-        reply: response.reply,
-      },
-    );
+    await this.recordEvent('decision', `decision=${response.decision.type}`, {
+      engine,
+      decision: response.decision,
+      reply: response.reply,
+    });
   }
 
   async finishTurn(params: {
@@ -328,7 +320,10 @@ export class RuntimeTraceService {
       if (params.intent !== undefined) turn.intent = params.intent;
       if (params.response) {
         turn.decisionType = params.response.decision.type;
-        turn.reply = truncateText(params.response.reply, TRACE_PAYLOAD_MAX_CHARS);
+        turn.reply = truncateText(
+          params.response.reply,
+          TRACE_PAYLOAD_MAX_CHARS,
+        );
       }
       if (params.error) turn.error = params.error;
       await this.turns.save(turn);
@@ -396,10 +391,7 @@ export class RuntimeTraceService {
     };
 
     const countRow = await baseQb()
-      .select(
-        'COUNT(DISTINCT COALESCE(t."taskId", t.id::text))',
-        'cnt',
-      )
+      .select('COUNT(DISTINCT COALESCE(t."taskId", t.id::text))', 'cnt')
       .getRawOne<{ cnt: string }>();
     const total = Number(countRow?.cnt ?? 0);
     if (!Number.isFinite(total) || total <= 0) {
@@ -438,9 +430,7 @@ export class RuntimeTraceService {
       orParams.namedKeys = namedKeys;
     }
     if (uuidKeys.length > 0) {
-      orParts.push(
-        '(t."taskId" IN (:...uuidKeys) OR t.id IN (:...uuidKeys))',
-      );
+      orParts.push('(t."taskId" IN (:...uuidKeys) OR t.id IN (:...uuidKeys))');
       orParams.uuidKeys = uuidKeys;
     }
     turnQb.andWhere(`(${orParts.join(' OR ')})`, orParams);
@@ -634,8 +624,7 @@ function toTaskListItem(
   const startedAt = first.startedAt;
   const finishedAt = last.finishedAt ?? last.startedAt;
   const wallMs = Math.max(0, finishedAt.getTime() - startedAt.getTime());
-  const error =
-    [...turns].reverse().find((t) => t.error)?.error ?? null;
+  const error = [...turns].reverse().find((t) => t.error)?.error ?? null;
 
   return {
     id: taskKey,

@@ -57,7 +57,9 @@ export async function streamChat(
 
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`Chat 流式请求失败：${res.status} ${text || res.statusText}`);
+    throw new Error(
+      `Chat 流式请求失败：${res.status} ${text || res.statusText}`,
+    );
   }
 
   if (!res.body) {
@@ -210,7 +212,8 @@ function summarizeDecision(decision: RuntimeDecision): string {
   if (decision.type === 'ask') return decision.question;
   if (decision.type === 'refuse') return decision.reason;
   if (decision.type === 'done') return decision.summary || '完成';
-  if (decision.type === 'act') return decision.act.description || decision.act.action;
+  if (decision.type === 'act')
+    return decision.act.description || decision.act.action;
   if (decision.type === 'enrich') {
     return decision.reason || '补充查看页面结构';
   }

@@ -19,9 +19,10 @@ async function request<T>(
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
   const res = await fetch(path, {
     method,
-    headers: isForm || body === undefined
-      ? undefined
-      : { 'content-type': 'application/json' },
+    headers:
+      isForm || body === undefined
+        ? undefined
+        : { 'content-type': 'application/json' },
     body: isForm
       ? (body as FormData)
       : body !== undefined
@@ -61,7 +62,10 @@ function base(platformId: string) {
 }
 
 export function listKnowledgeDocuments(platformId: string) {
-  return request<KnowledgeDocumentMeta[]>('GET', `${base(platformId)}/documents`);
+  return request<KnowledgeDocumentMeta[]>(
+    'GET',
+    `${base(platformId)}/documents`,
+  );
 }
 
 export interface KnowledgeDocumentDetail extends KnowledgeDocumentMeta {

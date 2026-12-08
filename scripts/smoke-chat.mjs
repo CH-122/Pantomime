@@ -70,7 +70,9 @@ if (!['ask', 'act'].includes(ask.decision.type)) {
   throw new Error(`期望 ask 或 act，实际 ${ask.decision.type}`);
 }
 if (actFill.decision.type !== 'act') throw new Error('期望 act');
-if (actFill.decision.act?.action !== 'fill') throw new Error('期望先 fill 班级码');
+if (actFill.decision.act?.action !== 'fill')
+  throw new Error('期望先 fill 班级码');
 if (actFill.decision.act?.uid !== 'u2') throw new Error('期望 uid=u2');
-if (describe.decision.type !== 'answer') throw new Error('期望 describe → answer');
+if (describe.decision.type !== 'answer')
+  throw new Error('期望 describe → answer');
 console.log('Chat 冒烟通过');

@@ -54,9 +54,7 @@ export function mountAgentWidget(
   shadow.appendChild(mountPoint);
 
   const root: Root = createRoot(mountPoint);
-  root.render(
-    createElement(AgentWidget, options as AgentWidgetProps),
-  );
+  root.render(createElement(AgentWidget, options as AgentWidgetProps));
 
   return {
     unmount: () => {

@@ -1,4 +1,8 @@
-import type { ActHistoryEntry, ActResultStatus, AgentAct } from '@pantomime/agent-protocol';
+import type {
+  ActHistoryEntry,
+  ActResultStatus,
+  AgentAct,
+} from '@pantomime/agent-protocol';
 
 export function historyIssued(act: AgentAct): ActHistoryEntry {
   return { act, ok: true, status: 'issued' };

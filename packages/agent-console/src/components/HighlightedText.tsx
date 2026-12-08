@@ -25,9 +25,7 @@ export function HighlightedText({
   }, [text, needle]);
 
   if (!text.trim()) {
-    return (
-      <Typography.Text type="secondary">无可对照文本</Typography.Text>
-    );
+    return <Typography.Text type="secondary">无可对照文本</Typography.Text>;
   }
 
   if (!parts) {

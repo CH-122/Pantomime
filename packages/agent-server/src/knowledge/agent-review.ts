@@ -41,7 +41,9 @@ function candidateChunksForNode(
     let score = 0;
     const nt = normalizeEvidenceText(c.text);
     if (titleKey.length >= 2 && nt.includes(titleKey)) score += 10;
-    for (const token of node.title.split(/[\s/|｜、，,]+/).filter((t) => t.length >= 2)) {
+    for (const token of node.title
+      .split(/[\s/|｜、，,]+/)
+      .filter((t) => t.length >= 2)) {
       if (c.text.includes(token)) score += 2;
     }
     if (node.summary) {
@@ -77,7 +79,10 @@ export function enrichEvidenceBySearch(
 
     const title = n.title.trim();
     for (const c of candidates) {
-      if (c.text.includes(title) || normalizeEvidenceText(c.text).includes(normalizeEvidenceText(title))) {
+      if (
+        c.text.includes(title) ||
+        normalizeEvidenceText(c.text).includes(normalizeEvidenceText(title))
+      ) {
         const quote = excerptAround(c.text, title);
         if (quote.length < 4) continue;
         return {
@@ -155,11 +160,7 @@ export async function enrichEvidenceByLlm(input: {
       const quote = (raw.quote ?? '').trim();
       const chunkId = (raw.chunkId ?? '').trim();
       const chunk = chunkId ? input.chunksById.get(chunkId) : undefined;
-      if (
-        quote.length >= 4 &&
-        chunk &&
-        quoteMatchesChunk(quote, chunk.text)
-      ) {
+      if (quote.length >= 4 && chunk && quoteMatchesChunk(quote, chunk.text)) {
         nodes.push({
           ...n,
           evidence: [...(n.evidence ?? []), { chunkId: chunk.id, quote }],

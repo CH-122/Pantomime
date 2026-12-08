@@ -4,10 +4,7 @@ import type {
   A11yRole,
   PageSnapshot,
 } from '@pantomime/agent-protocol';
-import {
-  resolveIconActionName,
-  withSectionContext,
-} from './iconActionName';
+import { resolveIconActionName, withSectionContext } from './iconActionName';
 import { normalizeRoute, resolveCurrentRoute } from '../route/routeUtils';
 
 const UID_ATTR = 'data-agent-uid';
@@ -219,8 +216,11 @@ export function scanA11yTree(options: ScanA11yOptions = {}): PageSnapshot {
     }
 
     const nameSource = category === 'action' ? el : target;
-    let name = resolveName(nameSource, category === 'action' ? 'content' : category).trim()
-      || resolveName(target, category).trim();
+    let name =
+      resolveName(
+        nameSource,
+        category === 'action' ? 'content' : category,
+      ).trim() || resolveName(target, category).trim();
     const interactive = category === 'action';
 
     // 纯图标按钮：无可见文案时用图标形态推断，并附区块标题
@@ -360,9 +360,7 @@ function collectHoverOnlyActions(
       continue;
     }
     for (const child of Array.from(
-      el.querySelectorAll<HTMLElement>(
-        'button, a, [role="button"], span, div',
-      ),
+      el.querySelectorAll<HTMLElement>('button, a, [role="button"], span, div'),
     )) {
       if (looksLikeLatentAction(child) || child.matches('button, a')) {
         push(child);
@@ -413,9 +411,7 @@ function collectRevealedActions(
 /** 可能是 hover 才显现的操作入口（无业务词表） */
 function looksLikeLatentAction(el: HTMLElement): boolean {
   if (
-    el.matches(
-      'button, a, [role="button"], [role="link"], [role="menuitem"]',
-    )
+    el.matches('button, a, [role="button"], [role="link"], [role="menuitem"]')
   ) {
     return true;
   }
@@ -608,7 +604,9 @@ function isLikelyPickerCell(el: HTMLElement): boolean {
       const style = window.getComputedStyle(el);
       if (style.pointerEvents === 'none' && tag === 'td') {
         // 部分组件把事件挂在内部 a/button，td 可能 pointer-events 特殊；仍算格子
-        return Boolean(el.querySelector('a, button, [role="button"], div, span'));
+        return Boolean(
+          el.querySelector('a, button, [role="button"], div, span'),
+        );
       }
       if (style.pointerEvents === 'none') return false;
       return true;
@@ -776,11 +774,16 @@ function collectPickerPanelCells(
       const text = (ownLeafText(cell) || visibleText(cell))
         .replace(/\s+/g, ' ')
         .trim();
-      if (!isPickerCellLabel(text) && cell.getAttribute('aria-selected') == null) {
+      if (
+        !isPickerCellLabel(text) &&
+        cell.getAttribute('aria-selected') == null
+      ) {
         continue;
       }
       // 优先内部可点叶子，便于命中把监听挂在 a/button 上的组件
-      const leaf = cell.matches('a, button, [role="button"], [role="gridcell"], [role="option"]')
+      const leaf = cell.matches(
+        'a, button, [role="button"], [role="gridcell"], [role="option"]',
+      )
         ? cell
         : cell.querySelector<HTMLElement>(
             'a, button, [role="button"], [role="gridcell"], [role="option"]',
@@ -958,7 +961,9 @@ function ownLeafText(el: HTMLElement): string {
         const childEl = child as HTMLElement;
         const ct = childEl.tagName.toLowerCase();
         if (
-          ['span', 'strong', 'em', 'b', 'i', 'small', 'label', 'a'].includes(ct) &&
+          ['span', 'strong', 'em', 'b', 'i', 'small', 'label', 'a'].includes(
+            ct,
+          ) &&
           !childEl.matches(INTERACTIVE_SELECTOR)
         ) {
           direct += childEl.innerText || childEl.textContent || '';
@@ -967,7 +972,9 @@ function ownLeafText(el: HTMLElement): string {
     }
     return direct.replace(/\s+/g, ' ').trim();
   }
-  return (clone.innerText || clone.textContent || '').replace(/\s+/g, ' ').trim();
+  return (clone.innerText || clone.textContent || '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function isUsefulContentText(text: string): boolean {
@@ -976,9 +983,7 @@ function isUsefulContentText(text: string): boolean {
   // 纯符号 / 纯数字过短
   if (/^[\d\s./:-]+$/.test(t) && t.length < 4) return false;
   // 过滤无意义 UI 碎片
-  if (
-    /^(更多|收起|展开|加载中|请选择|搜索|确定|取消|关闭|×|✓)$/i.test(t)
-  ) {
+  if (/^(更多|收起|展开|加载中|请选择|搜索|确定|取消|关闭|×|✓)$/i.test(t)) {
     return false;
   }
   return /[\u4e00-\u9fffA-Za-z]/.test(t);
@@ -1037,7 +1042,10 @@ function nearbyCardContext(el: HTMLElement): string {
         : text.length >= 6 && text.length <= 80
           ? text
           : '';
-    if (candidate && !normalizeKey(candidate).startsWith(normalizeKey(el.innerText || ''))) {
+    if (
+      candidate &&
+      !normalizeKey(candidate).startsWith(normalizeKey(el.innerText || ''))
+    ) {
       // 去掉按钮自身文案后的上下文
       const without = candidate
         .split(el.innerText || '')
@@ -1048,7 +1056,11 @@ function nearbyCardContext(el: HTMLElement): string {
     }
     // class 暗示卡片/行
     const cls = cur.className?.toString?.() || '';
-    if (/card|item|row|cell|list/i.test(cls) && full.length >= 4 && full.length <= 100) {
+    if (
+      /card|item|row|cell|list/i.test(cls) &&
+      full.length >= 4 &&
+      full.length <= 100
+    ) {
       return full;
     }
     cur = cur.parentElement;
@@ -1091,9 +1103,16 @@ function isFormFieldElement(el: HTMLElement): boolean {
   if (tag === 'textarea' || tag === 'select') return true;
   if (tag === 'input') {
     const type = (el.getAttribute('type') || 'text').toLowerCase();
-    return !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'hidden'].includes(
-      type,
-    );
+    return ![
+      'button',
+      'submit',
+      'reset',
+      'image',
+      'checkbox',
+      'radio',
+      'file',
+      'hidden',
+    ].includes(type);
   }
   if (el.isContentEditable) return true;
   const role = (el.getAttribute('role') || '').toLowerCase();
@@ -1180,7 +1199,8 @@ function resolveRole(el: HTMLElement): A11yRole {
     const type = (el.getAttribute('type') || 'text').toLowerCase();
     if (type === 'checkbox') return 'checkbox';
     if (type === 'radio') return 'radio';
-    if (type === 'submit' || type === 'button' || type === 'reset') return 'button';
+    if (type === 'submit' || type === 'button' || type === 'reset')
+      return 'button';
     return 'textbox';
   }
   if (el.isContentEditable) return 'textbox';
@@ -1290,7 +1310,9 @@ function contentText(el: HTMLElement): string {
       'button, a[href], input, select, textarea, [role="button"], script, style, svg, .agent-widget',
     )
     .forEach((n) => n.remove());
-  return (clone.innerText || clone.textContent || '').replace(/\s+/g, ' ').trim();
+  return (clone.innerText || clone.textContent || '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function firstHeadingText(el: HTMLElement): string {
@@ -1459,7 +1481,10 @@ function isNestedRedundant(el: HTMLElement, tree: A11yNode[]): boolean {
     const parentText = normalizeKey(node.name);
     if (!parentText) continue;
     if (parentText === myText) return true;
-    if (parentText.includes(myText) && myText.length / parentText.length > 0.6) {
+    if (
+      parentText.includes(myText) &&
+      myText.length / parentText.length > 0.6
+    ) {
       return true;
     }
   }

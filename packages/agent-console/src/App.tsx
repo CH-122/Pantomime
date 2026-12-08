@@ -1,11 +1,7 @@
 import { Link, Navigate, Route, Routes, useParams } from 'react-router-dom';
 import { SystemProvider, useSystemContext } from './context/SystemContext';
 import { Shell } from './layout/Shell';
-import {
-  isSystemSection,
-  systemsPath,
-  type SystemSection,
-} from './navigation';
+import { isSystemSection, systemsPath, type SystemSection } from './navigation';
 import { SystemsPage } from './pages/SystemsPage';
 import { SystemOverviewPage } from './pages/SystemOverviewPage';
 import { RequirementsPage } from './pages/RequirementsPage';
@@ -69,10 +65,7 @@ function SystemSectionPage() {
   // 旧「关系」书签 → 图谱；旧「能力剧本」→ 概览
   if (section === 'relations') {
     return (
-      <Navigate
-        to={`/systems/${encodeURIComponent(systemId)}/graph`}
-        replace
-      />
+      <Navigate to={`/systems/${encodeURIComponent(systemId)}/graph`} replace />
     );
   }
   if (section === 'manifest') {
@@ -85,7 +78,12 @@ function SystemSectionPage() {
   }
 
   if (!isSystemSection(section)) {
-    return <Navigate to={`/systems/${encodeURIComponent(systemId)}/overview`} replace />;
+    return (
+      <Navigate
+        to={`/systems/${encodeURIComponent(systemId)}/overview`}
+        replace
+      />
+    );
   }
 
   const activeSection = section as SystemSection;
@@ -140,7 +138,10 @@ function ConsoleRoutes() {
         path="/systems/:systemId/requirements/documents/:documentId"
         element={<DocumentPreviewRoute />}
       />
-      <Route path="/systems/:systemId/:section" element={<SystemSectionPage />} />
+      <Route
+        path="/systems/:systemId/:section"
+        element={<SystemSectionPage />}
+      />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

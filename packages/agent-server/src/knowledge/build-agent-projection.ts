@@ -58,7 +58,9 @@ export function buildKnowledgeAgentProjection(
       featureId,
       title: node?.title ?? step?.title ?? featureId,
       // 短摘要即可；长「支持搜索、筛选、加入…」清单改由 pageFeatureTitles 表达
-      summary: clipSummary(shortCapabilitySummary(node?.summary ?? step?.summary)),
+      summary: clipSummary(
+        shortCapabilitySummary(node?.summary ?? step?.summary),
+      ),
       prerequisites: isMatched ? prereqTitles.slice(0, 4) : [],
       related: isMatched ? relatedTitles.slice(0, 4) : [],
     });
@@ -70,11 +72,7 @@ export function buildKnowledgeAgentProjection(
     byFeatureId,
     currentRoute,
   });
-  const pageFeatureTitles = collectPageFeatureTitles(
-    pkg,
-    pageNode,
-    byNodeId,
-  );
+  const pageFeatureTitles = collectPageFeatureTitles(pkg, pageNode, byNodeId);
 
   const entryHints = buildEntryHints({
     plan,
@@ -106,7 +104,11 @@ export function buildKnowledgeAgentProjection(
     features,
     entryHints,
     steps,
-    answerSnippets: pickAnswerSnippets(pkg, matchedNode, plan.matched.featureId),
+    answerSnippets: pickAnswerSnippets(
+      pkg,
+      matchedNode,
+      plan.matched.featureId,
+    ),
     warnings: plan.warnings.slice(0, 6),
   };
 }
@@ -118,13 +120,8 @@ function buildEntryHints(options: {
   matchedFeatureId: string;
   matchedTitle: string;
 }): KnowledgeAgentProjection['entryHints'] {
-  const {
-    plan,
-    byFeatureId,
-    onTargetRoute,
-    matchedFeatureId,
-    matchedTitle,
-  } = options;
+  const { plan, byFeatureId, onTargetRoute, matchedFeatureId, matchedTitle } =
+    options;
   const out: KnowledgeAgentProjection['entryHints'] = [];
 
   // 已在目标页：导航完成，不再塞页内 Feature 当「再打开某页」
@@ -251,9 +248,7 @@ function collectRouteHints(
 }
 
 function firstHintedPath(node?: KnowledgeGraphNode): string | undefined {
-  return node?.routes
-    ?.map((r) => r.hintedPath?.trim())
-    .find((p) => Boolean(p));
+  return node?.routes?.map((r) => r.hintedPath?.trim()).find((p) => Boolean(p));
 }
 
 function extractPathFromNote(note?: string): string | undefined {

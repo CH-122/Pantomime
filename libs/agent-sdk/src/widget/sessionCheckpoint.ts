@@ -307,13 +307,11 @@ export function consumeResumePermit(
         pending &&
         pending.platformId === platformId &&
         pending.sessionId === sessionId &&
-        (!pending.allowRoute || routesMatch(pending.allowRoute, normalizedRoute))
+        (!pending.allowRoute ||
+          routesMatch(pending.allowRoute, normalizedRoute))
       ) {
         // 源页不得消费；若 pending 仅限本路由则顺带清掉脏数据
-        if (
-          routesMatch(pending.sourceRoute, route) ||
-          !pending.allowRoute
-        ) {
+        if (routesMatch(pending.sourceRoute, route) || !pending.allowRoute) {
           localStorage.removeItem(PENDING_KEY);
         }
       }
@@ -343,7 +341,8 @@ export function consumeResumePermit(
       pending.sessionId === sessionId
     ) {
       const blockedAsSource =
-        !!pending.sourceRoute && routesMatch(pending.sourceRoute, normalizedRoute);
+        !!pending.sourceRoute &&
+        routesMatch(pending.sourceRoute, normalizedRoute);
       const allowOk =
         !pending.allowRoute || routesMatch(pending.allowRoute, normalizedRoute);
       if (!blockedAsSource && allowOk) {
@@ -571,9 +570,7 @@ export function persistSessionId(platformId: string, sessionId: string) {
   }
 }
 
-export function loadLocalCheckpoint(
-  platformId: string,
-): LoopCheckpoint | null {
+export function loadLocalCheckpoint(platformId: string): LoopCheckpoint | null {
   try {
     const raw = localStorage.getItem(cpKey(platformId));
     if (!raw) return null;

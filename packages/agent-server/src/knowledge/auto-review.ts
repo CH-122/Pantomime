@@ -13,7 +13,10 @@ export function normalizeEvidenceText(input: string): string {
   return input
     .toLowerCase()
     .replace(/\s+/g, '')
-    .replace(/[，。；;：:、！!？?「」『』【】（）()《》<>"'“”‘’·•…\-—_/\\|/]/g, '');
+    .replace(
+      /[，。；;：:、！!？?「」『』【】（）()《》<>"'“”‘’·•…\-—_/\\|/]/g,
+      '',
+    );
 }
 
 export function quoteMatchesChunk(quote: string, chunkText: string): boolean {
@@ -54,14 +57,19 @@ function titleGroundedInSources(
   const sourceIds = new Set(node.sourceDocumentIds ?? []);
   for (const c of chunksById.values()) {
     if (sourceIds.size > 0 && !sourceIds.has(c.documentId)) continue;
-    if (!c.text.includes(title) && !normalizeEvidenceText(c.text).includes(normalizeEvidenceText(title))) {
+    if (
+      !c.text.includes(title) &&
+      !normalizeEvidenceText(c.text).includes(normalizeEvidenceText(title))
+    ) {
       continue;
     }
     const idx = c.text.indexOf(title);
     const start = Math.max(0, idx >= 0 ? idx - 20 : 0);
     const quote =
       idx >= 0
-        ? c.text.slice(start, Math.min(c.text.length, idx + title.length + 40)).trim()
+        ? c.text
+            .slice(start, Math.min(c.text.length, idx + title.length + 40))
+            .trim()
         : title;
     return { ok: true, chunkId: c.id, quote: quote.slice(0, 160) };
   }
@@ -105,7 +113,9 @@ export function applyAutoReview(input: {
 
     // 高置信 + 已有任意 quote 文本：模糊命中或软阈值放行
     if (!quoteOk && n.confidence >= thr) {
-      const anyQuote = (evidence ?? []).some((e) => (e.quote ?? '').trim().length >= 4);
+      const anyQuote = (evidence ?? []).some(
+        (e) => (e.quote ?? '').trim().length >= 4,
+      );
       if (anyQuote) {
         quoteOk = true;
         ruleIds.push('quote_soft');

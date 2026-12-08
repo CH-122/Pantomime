@@ -56,7 +56,9 @@ async function createRedisClient(config: ConfigService): Promise<Redis> {
       /* ignore */
     }
     const detail = err instanceof Error ? err.message : String(err);
-    throw new Error(`Redis 连接失败（REDIS_URL=${maskRedisUrl(url)}）：${detail}`);
+    throw new Error(
+      `Redis 连接失败（REDIS_URL=${maskRedisUrl(url)}）：${detail}`,
+    );
   }
 }
 

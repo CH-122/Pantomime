@@ -312,10 +312,7 @@ export class ChatOrchestrator {
     }
     // 仅首轮提示能力定位；后续勿重复同一 matchedTitle（易误以为卡在定位）
     if (turn === 0 && iaNavPrior && iaNavPrior.matchedTitle) {
-      hooks.onPhase?.(
-        'knowledge',
-        `正在定位「${iaNavPrior.matchedTitle}」…`,
-      );
+      hooks.onPhase?.('knowledge', `正在定位「${iaNavPrior.matchedTitle}」…`);
     } else if (turn === 0 && iaNavPrior?.onTargetForm) {
       hooks.onPhase?.('knowledge', '已检测到创建表单，准备填写…');
     } else if (turn === 0 && iaNavPrior) {
@@ -461,11 +458,7 @@ export class ChatOrchestrator {
             knowledgeVersion: frozen.knowledgeVersion,
             currentRoute,
           });
-          return buildKnowledgeAgentProjection(
-            pkg,
-            frozen.plan,
-            currentRoute,
-          );
+          return buildKnowledgeAgentProjection(pkg, frozen.plan, currentRoute);
         }
         // 缓存缺失 / goal·版本变化：中途不再查图谱，交给 snapshot
         this.logger.warn(

@@ -303,7 +303,10 @@ function isValidTargetRect(rect: DOMRect): boolean {
   return true;
 }
 
-function entryPointNear(destX: number, destY: number): { x: number; y: number } {
+function entryPointNear(
+  destX: number,
+  destY: number,
+): { x: number; y: number } {
   const margin = 48;
   const vw = window.innerWidth || 800;
   const vh = window.innerHeight || 600;
@@ -313,7 +316,10 @@ function entryPointNear(destX: number, destY: number): { x: number; y: number } 
   };
 }
 
-function waitForTransformEnd(el: HTMLElement, durationMs: number): Promise<void> {
+function waitForTransformEnd(
+  el: HTMLElement,
+  durationMs: number,
+): Promise<void> {
   return new Promise((resolve) => {
     let done = false;
     const finish = () => {

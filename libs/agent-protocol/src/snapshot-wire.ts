@@ -82,9 +82,7 @@ export function decodeRegions(regionsText: string): PageRegion[] {
   for (const raw of text.split('\n')) {
     const line = raw.replace(/\s+$/, '');
     if (!line.trim()) continue;
-    const regionMatch = line.match(
-      /^region\s+(\S+)\s+"([^"]*)"\s+#(\S+)\s*$/,
-    );
+    const regionMatch = line.match(/^region\s+(\S+)\s+"([^"]*)"\s+#(\S+)\s*$/);
     if (regionMatch) {
       current = {
         uid: regionMatch[3]!,
@@ -95,9 +93,7 @@ export function decodeRegions(regionsText: string): PageRegion[] {
       regions.push(current);
       continue;
     }
-    const actMatch = line.match(
-      /^\s+act\s+"([^"]*)"\s+#(\S+)(.*)$/,
-    );
+    const actMatch = line.match(/^\s+act\s+"([^"]*)"\s+#(\S+)(.*)$/);
     if (actMatch && current) {
       const rest = actMatch[3] || '';
       const reveal = matchToken(rest, /(?:^|\s)reveal=(\S+)/);
@@ -200,11 +196,7 @@ interface BuildNode {
   children: BuildNode[];
 }
 
-function formatNodeLine(
-  n: A11yNode,
-  nameLen: number,
-  depth: number,
-): string {
+function formatNodeLine(n: A11yNode, nameLen: number, depth: number): string {
   const indent = '  '.repeat(depth);
   const role = n.role || 'generic';
   const name = clip((n.name || '').replace(/"/g, "'"), nameLen);
@@ -272,14 +264,20 @@ function buildForest(nodes: A11yNode[]): BuildNode[] {
     if (n.parentUid && byUid.has(n.parentUid) && n.parentUid !== n.uid) {
       byUid.get(n.parentUid)!.children.push(cur);
       attached.add(n.uid);
-      while (stack.length && (stack[stack.length - 1]!.node.depth ?? 0) >= depth) {
+      while (
+        stack.length &&
+        (stack[stack.length - 1]!.node.depth ?? 0) >= depth
+      ) {
         stack.pop();
       }
       stack.push(cur);
       continue;
     }
 
-    while (stack.length && (stack[stack.length - 1]!.node.depth ?? 0) >= depth) {
+    while (
+      stack.length &&
+      (stack[stack.length - 1]!.node.depth ?? 0) >= depth
+    ) {
       stack.pop();
     }
     if (stack.length) {
@@ -300,9 +298,7 @@ function buildForest(nodes: A11yNode[]): BuildNode[] {
   return roots;
 }
 
-function parseRegionKind(
-  raw: string,
-): PageRegion['kind'] | undefined {
+function parseRegionKind(raw: string): PageRegion['kind'] | undefined {
   if (raw === 'card' || raw === 'row' || raw === 'section') return raw;
   return undefined;
 }

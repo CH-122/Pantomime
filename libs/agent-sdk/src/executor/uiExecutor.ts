@@ -43,7 +43,10 @@ export class UiExecutor {
   }
 
   /** 执行单步 act（闭环中调用；光标由 begin/end 管理） */
-  async runAct(act: AgentAct, args: Record<string, unknown> = {}): Promise<void> {
+  async runAct(
+    act: AgentAct,
+    args: Record<string, unknown> = {},
+  ): Promise<void> {
     await withTimeout(
       this.runAgentAct(act, { ...args, ...(act.args ?? {}) }),
       this.stepTimeoutMs,
@@ -854,19 +857,14 @@ function activateInteractiveTarget(el: HTMLElement) {
 }
 
 /** native date/month/week 尽量写成规范值，提高 set value 成功率 */
-function normalizeDateLikeValue(
-  raw: string,
-  type: string,
-): string {
+function normalizeDateLikeValue(raw: string, type: string): string {
   const t = raw.trim();
   if (/^\d{4}-\d{2}-\d{2}/.test(t)) {
     if (type === 'month') return t.slice(0, 7);
     if (type === 'week') return t;
     return t.slice(0, 10);
   }
-  const m = t.match(
-    /^(\d{4})[./年-](\d{1,2})(?:[./月-](\d{1,2}))?/,
-  );
+  const m = t.match(/^(\d{4})[./年-](\d{1,2})(?:[./月-](\d{1,2}))?/);
   if (!m) return t;
   const y = m[1];
   const mo = m[2].padStart(2, '0');
@@ -1003,8 +1001,20 @@ function dispatchSyntheticHover(el: HTMLElement) {
     buttons: 0,
   };
   // 注意：合成事件 isTrusted=false，不会激活 CSS :hover
-  el.dispatchEvent(new PointerEvent('pointerenter', { ...opts, pointerId: 1, pointerType: 'mouse' }));
-  el.dispatchEvent(new PointerEvent('pointerover', { ...opts, pointerId: 1, pointerType: 'mouse' }));
+  el.dispatchEvent(
+    new PointerEvent('pointerenter', {
+      ...opts,
+      pointerId: 1,
+      pointerType: 'mouse',
+    }),
+  );
+  el.dispatchEvent(
+    new PointerEvent('pointerover', {
+      ...opts,
+      pointerId: 1,
+      pointerType: 'mouse',
+    }),
+  );
   el.dispatchEvent(new MouseEvent('mouseenter', opts));
   el.dispatchEvent(new MouseEvent('mouseover', opts));
   el.dispatchEvent(new MouseEvent('mousemove', opts));
@@ -1024,10 +1034,18 @@ function dispatchSyntheticLeave(el: HTMLElement) {
     relatedTarget: document.body,
   };
   el.dispatchEvent(
-    new PointerEvent('pointerout', { ...opts, pointerId: 1, pointerType: 'mouse' }),
+    new PointerEvent('pointerout', {
+      ...opts,
+      pointerId: 1,
+      pointerType: 'mouse',
+    }),
   );
   el.dispatchEvent(
-    new PointerEvent('pointerleave', { ...opts, pointerId: 1, pointerType: 'mouse' }),
+    new PointerEvent('pointerleave', {
+      ...opts,
+      pointerId: 1,
+      pointerType: 'mouse',
+    }),
   );
   el.dispatchEvent(new MouseEvent('mouseout', opts));
   el.dispatchEvent(new MouseEvent('mouseleave', opts));
@@ -1061,7 +1079,9 @@ function closeHostNavMenus() {
   const scopes: HTMLElement[] = Array.from(landmarkRoots);
   // 无 landmark 时用几何顶栏条
   if (scopes.length === 0) {
-    for (const el of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
+    for (const el of Array.from(
+      document.querySelectorAll<HTMLElement>('body *'),
+    )) {
       if (looksLikeTopChromeBar(el)) {
         scopes.push(el);
         if (scopes.length >= 4) break;
@@ -1117,7 +1137,9 @@ function collectGeometricTopDropdowns(): HTMLElement[] {
   const out: HTMLElement[] = [];
   const vw = window.innerWidth || 1200;
   const vh = window.innerHeight || 800;
-  for (const el of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
+  for (const el of Array.from(
+    document.querySelectorAll<HTMLElement>('body *'),
+  )) {
     if (out.length >= 8) break;
     if (!isEffectivelyVisible(el)) continue;
     if (el.closest('[role="dialog"], [aria-modal="true"]')) continue;
@@ -1183,11 +1205,16 @@ function isNavDropdownNearTop(el: HTMLElement): boolean {
 
 /** 浮起的日期/时间类选择面板（含 gridcell 的脱离文档流层） */
 function isDateTimePickerOverlay(el: HTMLElement): boolean {
-  if (!isDetachedOverlay(el) && !el.closest('[role="dialog"], [aria-modal="true"]')) {
+  if (
+    !isDetachedOverlay(el) &&
+    !el.closest('[role="dialog"], [aria-modal="true"]')
+  ) {
     return false;
   }
   if (el.getAttribute('role') === 'grid') return true;
-  if (el.querySelector('[role="grid"], [role="gridcell"], [role="spinbutton"]')) {
+  if (
+    el.querySelector('[role="grid"], [role="gridcell"], [role="spinbutton"]')
+  ) {
     return true;
   }
   // 原生 date 弹出层无法可靠探测；有只读/date input 的 dialog 也算
@@ -1230,7 +1257,10 @@ function pickOutsideClickPoint(): { x: number; y: number } {
   const y = Math.round(
     Math.min(
       window.innerHeight - 48,
-      Math.max(140, rect.top + Math.min(220, Math.max(rect.height * 0.35, 160))),
+      Math.max(
+        140,
+        rect.top + Math.min(220, Math.max(rect.height * 0.35, 160)),
+      ),
     ),
   );
   return { x, y };
@@ -1252,7 +1282,10 @@ function dispatchClickAt(
   clientY: number,
   options: { skipInteractive?: boolean } = {},
 ) {
-  let target = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+  let target = document.elementFromPoint(
+    clientX,
+    clientY,
+  ) as HTMLElement | null;
   // 若点到助手 / 光标 / 仍开着的下拉，下移再取点
   for (let i = 0; i < 4; i += 1) {
     if (
@@ -1265,7 +1298,10 @@ function dispatchClickAt(
         options.skipInteractive)
     ) {
       clientY = Math.min(window.innerHeight - 40, clientY + 80);
-      target = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+      target = document.elementFromPoint(
+        clientX,
+        clientY,
+      ) as HTMLElement | null;
       continue;
     }
     break;
@@ -1494,7 +1530,12 @@ function looksLikeRowContainer(el: HTMLElement): boolean {
   const role = (el.getAttribute('role') || '').toLowerCase();
   const tag = el.tagName.toLowerCase();
   const rect = el.getBoundingClientRect();
-  if (tag === 'li' || role === 'listitem' || role === 'row' || role === 'article') {
+  if (
+    tag === 'li' ||
+    role === 'listitem' ||
+    role === 'row' ||
+    role === 'article'
+  ) {
     return true;
   }
   // 几何启发式：横向列表行（不依赖业务 class）
@@ -1512,7 +1553,9 @@ function hasLatentOperationArea(el: HTMLElement): boolean {
     if (isEffectivelyVisible(node)) continue;
 
     if (
-      node.matches('button, a, [role="button"], [role="link"], [role="menuitem"]')
+      node.matches(
+        'button, a, [role="button"], [role="link"], [role="menuitem"]',
+      )
     ) {
       return true;
     }
@@ -1526,7 +1569,10 @@ function hasLatentOperationArea(el: HTMLElement): boolean {
     }
 
     // 隐藏的短文案叶子（具体点哪个由 agent 判断）
-    if ((isDisplayNone(node) || !isEffectivelyVisible(node)) && isShortLeafLabel(node)) {
+    if (
+      (isDisplayNone(node) || !isEffectivelyVisible(node)) &&
+      isShortLeafLabel(node)
+    ) {
       return true;
     }
   }
@@ -1598,7 +1644,11 @@ function isShortLeafLabel(el: HTMLElement): boolean {
     .filter((n) => n.nodeType === Node.TEXT_NODE)
     .map((n) => (n.textContent || '').replace(/\s+/g, ' ').trim())
     .join('');
-  const aria = (el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
+  const aria = (
+    el.getAttribute('aria-label') ||
+    el.getAttribute('title') ||
+    ''
+  ).trim();
   const text = own || aria;
   return text.length >= 1 && text.length <= 12;
 }
@@ -1706,7 +1756,6 @@ function wait(ms: number) {
     window.setTimeout(resolve, ms);
   });
 }
-
 
 function withTimeout<T>(
   promise: Promise<T>,

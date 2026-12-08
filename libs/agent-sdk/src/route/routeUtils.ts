@@ -93,7 +93,9 @@ export function resolveCurrentRoute(getRoute?: () => string): string {
 export function readHandoffSessionFromLocation(): string | null {
   if (typeof location === 'undefined') return null;
   try {
-    const outer = new URL(location.href).searchParams.get(HANDOFF_SESSION_QUERY);
+    const outer = new URL(location.href).searchParams.get(
+      HANDOFF_SESSION_QUERY,
+    );
     if (outer) return outer;
   } catch {
     /* ignore */

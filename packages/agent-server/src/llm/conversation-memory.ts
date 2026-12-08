@@ -26,10 +26,7 @@ export interface CompactConversationOptions {
    */
   cachedSummary?: string | null;
   /** 新产生 LLM 摘要时回调（含 fingerprint），便于写回缓存 */
-  onSummary?: (
-    summary: string,
-    fingerprint: string,
-  ) => Promise<void> | void;
+  onSummary?: (summary: string, fingerprint: string) => Promise<void> | void;
 }
 
 /**
@@ -47,7 +44,10 @@ export async function compactConversation(
   }
 
   const recent = normalized.slice(-RECENT_MAX);
-  const older = normalized.slice(0, Math.max(0, normalized.length - RECENT_MAX));
+  const older = normalized.slice(
+    0,
+    Math.max(0, normalized.length - RECENT_MAX),
+  );
   const fingerprint = olderTurnsFingerprint(older);
 
   let summary: string | undefined;
@@ -172,9 +172,7 @@ function olderTurnsFingerprint(older: ConversationTurn[]): string {
 }
 
 function extractiveSummary(older: ConversationTurn[]): string {
-  return older
-    .map((t) => `${t.role}: ${clip(t.content, 120)}`)
-    .join('\n');
+  return older.map((t) => `${t.role}: ${clip(t.content, 120)}`).join('\n');
 }
 
 function fitBudget(compact: CompactConversation): CompactConversation {

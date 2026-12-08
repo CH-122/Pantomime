@@ -10,10 +10,7 @@ export type KnowledgeReviewStatus = 'pending' | 'accepted' | 'rejected';
 export type KnowledgePriority = 'P0' | 'P1' | 'P2' | 'P3';
 
 export type KnowledgeFeatureEdgeRel =
-  | 'contains'
-  | 'depends_on'
-  | 'prerequisite'
-  | 'related';
+  'contains' | 'depends_on' | 'prerequisite' | 'related';
 
 export interface KnowledgeEvidence {
   chunkId: string;
@@ -35,12 +32,7 @@ export interface KnowledgeDocumentMeta {
   mime: string;
   sizeBytes: number;
   sourceKind: KnowledgeSourceKind;
-  parseStatus:
-    | 'pending'
-    | 'parsing'
-    | 'extracting'
-    | 'draft_ready'
-    | 'failed';
+  parseStatus: 'pending' | 'parsing' | 'extracting' | 'draft_ready' | 'failed';
   error?: string;
   uploadedAt: string;
   updatedAt: string;
@@ -59,10 +51,7 @@ export interface KnowledgeDocumentMeta {
 
 /** 单次文档抽取相对合并前草稿的变更类型 */
 export type DocumentExtractChangeKind =
-  | 'created'
-  | 'reinforced'
-  | 'updated'
-  | 'conflict';
+  'created' | 'reinforced' | 'updated' | 'conflict';
 
 export type DocumentExtractChangeTarget = 'node' | 'edge' | 'mention';
 
@@ -333,11 +322,7 @@ export interface KnowledgeAgentProjection {
 
 export type KnowledgeJobType = 'parse' | 'extract';
 
-export type KnowledgeJobStatus =
-  | 'queued'
-  | 'running'
-  | 'succeeded'
-  | 'failed';
+export type KnowledgeJobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
 
 export interface KnowledgeJob {
   id: string;

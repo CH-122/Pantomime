@@ -5,14 +5,8 @@ import type {
   ChatResponse,
 } from '@pantomime/agent-protocol';
 import type { RouteIntent } from '../runtime/intent-router';
-import {
-  buildEnrichResponse,
-  extractFocus,
-} from './enrich-needed';
-import {
-  inferMutationMode,
-  mutationScoreDelta,
-} from './mutation-mode';
+import { buildEnrichResponse, extractFocus } from './enrich-needed';
+import { inferMutationMode, mutationScoreDelta } from './mutation-mode';
 
 const MIN_EXPLORE_BEFORE_GIVE_UP = 3;
 const ORDINAL_IN_PAGE_RE = /第\s*\d+\s*个/;
@@ -125,9 +119,7 @@ export function applyExploreFallback(
       confirmRequired: false,
     },
     reply:
-      action === 'hover'
-        ? `先展开「${label}」。`
-        : `接下来点击「${label}」。`,
+      action === 'hover' ? `先展开「${label}」。` : `接下来点击「${label}」。`,
   };
 }
 
@@ -273,10 +265,10 @@ function scoreNode(
   const name = (n.name || '').trim();
   const isAction = Boolean(
     n.clickable ||
-      n.category === 'action' ||
-      n.role === 'button' ||
-      n.role === 'link' ||
-      n.role === 'menuitem',
+    n.category === 'action' ||
+    n.role === 'button' ||
+    n.role === 'link' ||
+    n.role === 'menuitem',
   );
 
   const hitGoal = tokensHit(name, goalTokens);
@@ -294,9 +286,7 @@ function scoreNode(
   }
   if (isAction && relatedContentUids.size > 0) {
     const near = tree.some(
-      (c) =>
-        relatedContentUids.has(c.uid) &&
-        roughlyNear(n, c),
+      (c) => relatedContentUids.has(c.uid) && roughlyNear(n, c),
     );
     if (near) score += 8;
   }

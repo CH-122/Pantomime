@@ -56,10 +56,7 @@ function childKindsFor(parent: KnowledgeNodeKind): KnowledgeNodeKind[] {
   return [];
 }
 
-function parentPath(
-  nodeId: string,
-  draft: KnowledgeGraphDraft,
-): string {
+function parentPath(nodeId: string, draft: KnowledgeGraphDraft): string {
   const byId = new Map(draft.graph.nodes.map((n) => [n.id, n]));
   const parentOf = new Map<string, string>();
   for (const e of draft.graph.edges) {
@@ -178,7 +175,7 @@ export function GraphDraftNodePanel({
         summary: summary.trim() || null,
         hintedPath:
           node.kind === 'page' ? hintedPath.trim() || null : undefined,
-        parentId: node.kind === 'module' ? undefined : parentId ?? null,
+        parentId: node.kind === 'module' ? undefined : (parentId ?? null),
       }),
     );
   }
@@ -304,7 +301,15 @@ export function GraphDraftNodePanel({
         </Typography.Text>
         <div className="mt-6px">
           <Space wrap>
-            <Tag color={node.kind === 'module' ? 'blue' : node.kind === 'page' ? 'green' : 'processing'}>
+            <Tag
+              color={
+                node.kind === 'module'
+                  ? 'blue'
+                  : node.kind === 'page'
+                    ? 'green'
+                    : 'processing'
+              }
+            >
               {KIND_LABEL[node.kind]}
             </Tag>
             <Tag>{node.priority}</Tag>
@@ -365,10 +370,7 @@ export function GraphDraftNodePanel({
         ) : (
           <Space direction="vertical" size={6} className="w-full">
             {quotes.slice(0, 4).map((q, i) => (
-              <div
-                key={i}
-                className="px-8px py-6px bg-#f7f8fa rounded-4px"
-              >
+              <div key={i} className="px-8px py-6px bg-#f7f8fa rounded-4px">
                 <Typography.Paragraph className="mb-4px! text-12px!">
                   {q}
                 </Typography.Paragraph>
@@ -482,11 +484,7 @@ export function GraphDraftNodePanel({
       ) : null}
 
       <Space wrap>
-        <Button
-          icon={<SaveOutlined />}
-          disabled={busy}
-          onClick={onSaveFields}
-        >
+        <Button icon={<SaveOutlined />} disabled={busy} onClick={onSaveFields}>
           保存修改
         </Button>
         {canAddChild ? (

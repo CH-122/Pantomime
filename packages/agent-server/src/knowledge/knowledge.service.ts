@@ -25,10 +25,7 @@ import type {
 } from '@pantomime/agent-protocol';
 import { OpenAiClient } from '../llm/openai.client';
 import { applyAutoReview } from './auto-review';
-import {
-  enrichEvidenceByLlm,
-  enrichEvidenceBySearch,
-} from './agent-review';
+import { enrichEvidenceByLlm, enrichEvidenceBySearch } from './agent-review';
 import {
   cloneExtractBundle,
   diffDraftExtractImpact,
@@ -50,10 +47,7 @@ import {
 } from './knowledge-extract.service';
 import { nodeIdForKind } from './normalize-chunk-extract';
 import { consolidateNearDuplicates } from './near-duplicate';
-import {
-  acceptSafePending,
-  collectPublishExceptions,
-} from './exception-gate';
+import { acceptSafePending, collectPublishExceptions } from './exception-gate';
 import { mergePageMentionsIntoPageRoutes } from './page-mentions-merge';
 import { decodeUploadFilename } from './filename-encoding';
 import { PlatformsService } from '../platforms/platforms.service';
@@ -165,10 +159,7 @@ export class KnowledgeService implements OnModuleInit {
       }
     } else if (mime.includes('pdf') || lower.endsWith('.pdf')) {
       previewKind = 'pdf';
-    } else if (
-      mime.includes('wordprocessingml') ||
-      lower.endsWith('.docx')
-    ) {
+    } else if (mime.includes('wordprocessingml') || lower.endsWith('.docx')) {
       // 浏览器难直接预览 docx：左侧展示已抽取纯文本作为「源内容可读版」
       previewKind = 'text';
       sourceText = row.parsedText ?? undefined;
@@ -303,7 +294,9 @@ export class KnowledgeService implements OnModuleInit {
    * - 边端点节点不存在则删边
    * - 不修改已发布知识包
    */
-  async sanitizeDraftOrphans(platformId: string): Promise<KnowledgeGraphDraft | null> {
+  async sanitizeDraftOrphans(
+    platformId: string,
+  ): Promise<KnowledgeGraphDraft | null> {
     const draft = await this.drafts.findOne({ where: { platformId } });
     if (!draft) return null;
 
@@ -382,7 +375,9 @@ export class KnowledgeService implements OnModuleInit {
     draft.sourceDocumentIds = (draft.sourceDocumentIds ?? []).filter((id) =>
       liveDocIds.has(id),
     );
-    draft.chunkIds = (draft.chunkIds ?? []).filter((id) => liveChunkIds.has(id));
+    draft.chunkIds = (draft.chunkIds ?? []).filter((id) =>
+      liveChunkIds.has(id),
+    );
     await this.drafts.save(draft);
 
     this.logger.log(
@@ -446,7 +441,8 @@ export class KnowledgeService implements OnModuleInit {
     let edges = [...row.graph.edges];
     if (input.parentId) {
       const parent = row.graph.nodes.find((n) => n.id === input.parentId);
-      if (!parent) throw new NotFoundException(`父节点不存在：${input.parentId}`);
+      if (!parent)
+        throw new NotFoundException(`父节点不存在：${input.parentId}`);
       if (!isContainsPairAllowed(parent.kind, kind)) {
         throw new BadRequestException(
           `contains 不允许 ${parent.kind} → ${kind}`,
@@ -499,17 +495,13 @@ export class KnowledgeService implements OnModuleInit {
     }
     if (patch.hintedPath !== undefined && node.kind === 'page') {
       const path = patch.hintedPath?.trim();
-      node.routes = path
-        ? [{ hintedPath: path, verified: false }]
-        : undefined;
+      node.routes = path ? [{ hintedPath: path, verified: false }] : undefined;
     }
 
     let edges = [...row.graph.edges];
     if (patch.parentId !== undefined) {
       // 去掉指向本节点的旧 contains
-      edges = edges.filter(
-        (e) => !(e.rel === 'contains' && e.to === nodeId),
-      );
+      edges = edges.filter((e) => !(e.rel === 'contains' && e.to === nodeId));
       if (patch.parentId) {
         const parent = row.graph.nodes.find((n) => n.id === patch.parentId);
         if (!parent) {
@@ -687,15 +679,16 @@ export class KnowledgeService implements OnModuleInit {
 
     const mergedKeep: KnowledgeGraphFeatureNode = {
       ...keep,
-      confidence: Math.max(keep.confidence, ...absorbing.map((n) => n.confidence)),
+      confidence: Math.max(
+        keep.confidence,
+        ...absorbing.map((n) => n.confidence),
+      ),
       sourceDocumentIds,
       evidence: evidence.length ? evidence : undefined,
       summary: (() => {
         const base = (keep.summary || '').trim();
         const note =
-          aliasNotes.length > 0
-            ? `亦称「${aliasNotes.join('」「')}」`
-            : '';
+          aliasNotes.length > 0 ? `亦称「${aliasNotes.join('」「')}」` : '';
         if (!note) return keep.summary;
         if (base.includes(note)) return keep.summary;
         return base ? `${base}（${note}）` : `（${note}）`;
@@ -765,9 +758,7 @@ export class KnowledgeService implements OnModuleInit {
     await this.drafts.save(row);
 
     const after = row.graph.nodes.length;
-    this.logger.log(
-      `平台 ${platformId} 近重复整理：节点 ${before} → ${after}`,
-    );
+    this.logger.log(`平台 ${platformId} 近重复整理：节点 ${before} → ${after}`);
     return this.toDraft(row);
   }
 
@@ -830,7 +821,11 @@ export class KnowledgeService implements OnModuleInit {
       }
     }
 
-    row.graph = { ...row.graph, nodes: [...row.graph.nodes], edges: [...row.graph.edges] };
+    row.graph = {
+      ...row.graph,
+      nodes: [...row.graph.nodes],
+      edges: [...row.graph.edges],
+    };
     row.pageMentions = [...row.pageMentions];
     await this.drafts.save(row);
     return this.toDraft(row);
@@ -932,7 +927,9 @@ export class KnowledgeService implements OnModuleInit {
         .join('、');
       throw new BadRequestException(
         `仍有 ${report.blockingCount} 条例外未处理（P0 或无依据），无法发布` +
-          (sample ? `：${sample}${report.blockingNodes.length > 5 ? '…' : ''}` : ''),
+          (sample
+            ? `：${sample}${report.blockingNodes.length > 5 ? '…' : ''}`
+            : ''),
       );
     }
 
@@ -1118,9 +1115,7 @@ export class KnowledgeService implements OnModuleInit {
    * 将长时间停在 pending/parsing/extracting 的文档标为 failed。
    * 典型原因：进程重启、LLM 挂死、未捕获异常。
    */
-  async reclaimStaleProcessingDocuments(
-    platformId?: string,
-  ): Promise<number> {
+  async reclaimStaleProcessingDocuments(platformId?: string): Promise<number> {
     const staleMs = knowledgeStaleMs();
     const cutoff = new Date(Date.now() - staleMs);
     const rows = await this.documents.find({
@@ -1141,7 +1136,9 @@ export class KnowledgeService implements OnModuleInit {
         { documentId: row.id, status: 'running' as const },
         { status: 'failed', error: msg },
       );
-      this.logger.warn(`文档 ${row.id}（${row.filename}）僵死状态已回收为 failed`);
+      this.logger.warn(
+        `文档 ${row.id}（${row.filename}）僵死状态已回收为 failed`,
+      );
     }
     return rows.length;
   }
@@ -1198,7 +1195,11 @@ export class KnowledgeService implements OnModuleInit {
       await this.documents.save(doc);
 
       const buffer = await this.storage.readBytes(doc.storagePath);
-      const text = await this.parser.extractText(buffer, doc.mime, doc.filename);
+      const text = await this.parser.extractText(
+        buffer,
+        doc.mime,
+        doc.filename,
+      );
       doc.parsedText = text;
       await this.documents.save(doc);
 
@@ -1281,7 +1282,7 @@ export class KnowledgeService implements OnModuleInit {
 
         extractJob.status = 'succeeded';
         extractJob.error =
-          extracted.failed > 0 ? extracted.failureSummary ?? null : null;
+          extracted.failed > 0 ? (extracted.failureSummary ?? null) : null;
         await this.jobs.save(extractJob);
 
         doc.parseStatus = 'draft_ready';
@@ -1291,7 +1292,7 @@ export class KnowledgeService implements OnModuleInit {
         doc.lastExtractImpact = impact;
         // 部分失败：仍可用，但 error 留下告警文案供控制台展示
         doc.error =
-          extracted.failed > 0 ? extracted.failureSummary ?? null : null;
+          extracted.failed > 0 ? (extracted.failureSummary ?? null) : null;
         await this.documents.save(doc);
         this.docAutoRetryUsed.delete(documentId);
       } catch (err) {
@@ -1360,12 +1361,7 @@ export class KnowledgeService implements OnModuleInit {
         },
         extracted,
       );
-      impact = diffDraftExtractImpact(
-        before,
-        merged,
-        documentId,
-        extractedAt,
-      );
+      impact = diffDraftExtractImpact(before, merged, documentId, extractedAt);
       row.graph = merged.graph;
       row.pageMentions = merged.pageMentions;
       row.sourceDocumentIds = uniq([...row.sourceDocumentIds, documentId]);
@@ -1587,9 +1583,7 @@ function hashShort(input: string): string {
   return Math.abs(h).toString(36).slice(0, 6);
 }
 
-function dedupeMergedEdges(
-  edges: KnowledgeGraphEdge[],
-): KnowledgeGraphEdge[] {
+function dedupeMergedEdges(edges: KnowledgeGraphEdge[]): KnowledgeGraphEdge[] {
   const seen = new Map<string, KnowledgeGraphEdge>();
   for (const e of edges) {
     const key = `${e.from}|${e.rel}|${e.to}`;

@@ -7,9 +7,7 @@ const MAX_JSON_BYTES = 4 * 1024;
 /**
  * 裁剪进模型 / 回写的 args：限键数、深度、字符串长与总字节。
  */
-export function sanitizeArgs(
-  args: unknown,
-): Record<string, unknown> {
+export function sanitizeArgs(args: unknown): Record<string, unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args)) {
     return {};
   }
@@ -36,7 +34,10 @@ export function sanitizeArgs(
 
   // 超限：按键序丢掉尾部
   const entries = Object.entries(out);
-  while (entries.length > 1 && JSON.stringify(Object.fromEntries(entries)).length > MAX_JSON_BYTES) {
+  while (
+    entries.length > 1 &&
+    JSON.stringify(Object.fromEntries(entries)).length > MAX_JSON_BYTES
+  ) {
     entries.pop();
   }
   return Object.fromEntries(entries);

@@ -130,12 +130,10 @@ const REVIEW_SECTION_OPTIONS: Array<{
 ];
 
 const REVIEW_SECTION_HINT: Record<ReviewSection, string> = {
-  skeleton:
-    '可选：核对模块/页面骨架。安全项已自动放行；无例外时可直接去发布。',
+  skeleton: '可选：核对模块/页面骨架。安全项已自动放行；无例外时可直接去发布。',
   anomaly:
     '主路径：仅处理 P0 / 无依据等例外。可先「Agent 回源」再人工处理；处理完即可发布。',
-  features:
-    '非主路径。安全 Feature 已自动接受；需改结构请到图谱高级编辑。',
+  features: '非主路径。安全 Feature 已自动接受；需改结构请到图谱高级编辑。',
   auto_spot: '抽查自动接受项；有问题可退回拒绝。',
 };
 

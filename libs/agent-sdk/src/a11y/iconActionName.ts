@@ -117,7 +117,10 @@ function inferComposerSendLabel(el: HTMLElement): string | null {
 /**
  * 短操作名附上附近区块标题：`添加` + `语言/技能` → `添加（语言/技能）`
  */
-export function withSectionContext(el: HTMLElement, actionName: string): string {
+export function withSectionContext(
+  el: HTMLElement,
+  actionName: string,
+): string {
   const base = clipName(actionName, 48);
   if (!base) return base;
   const section = nearbySectionTitle(el);
@@ -146,7 +149,9 @@ function iconDescriptorBlob(el: HTMLElement): string {
     el.getAttribute('data-type') || '',
   ];
   for (const node of Array.from(
-    el.querySelectorAll<HTMLElement>('svg, i, use, [class*="icon"], [class*="Icon"]'),
+    el.querySelectorAll<HTMLElement>(
+      'svg, i, use, [class*="icon"], [class*="Icon"]',
+    ),
   ).slice(0, 12)) {
     parts.push(node.className?.toString?.() || '');
     parts.push(node.getAttribute('data-icon') || '');
@@ -185,8 +190,12 @@ function nearbySectionTitle(el: HTMLElement): string | null {
     const kids = Array.from(cur.children) as HTMLElement[];
     for (const kid of kids) {
       if (kid === el || kid.contains(el)) continue;
-      if (!/(title|header|label|name|heading)/i.test(kid.className?.toString?.() || '') &&
-          !/^H[1-6]$/.test(kid.tagName)) {
+      if (
+        !/(title|header|label|name|heading)/i.test(
+          kid.className?.toString?.() || '',
+        ) &&
+        !/^H[1-6]$/.test(kid.tagName)
+      ) {
         continue;
       }
       const text = cleanTitle(kid);

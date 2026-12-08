@@ -185,9 +185,7 @@ function EventPanel({ event }: { event: RuntimeTraceEvent }) {
         <Typography.Text type="secondary" className="text-12px">
           #{event.seq} · {formatTime(event.createdAt)}
         </Typography.Text>
-        <Typography.Text className="text-13px">
-          {event.summary}
-        </Typography.Text>
+        <Typography.Text className="text-13px">{event.summary}</Typography.Text>
       </div>
       <Collapse
         size="small"
@@ -308,8 +306,7 @@ export function TracePage({ system }: { system: ConnectedSystem }) {
       title: '决策',
       dataIndex: 'decisionType',
       width: 88,
-      render: (v: string | null) =>
-        v ? <Tag color="green">{v}</Tag> : '—',
+      render: (v: string | null) => (v ? <Tag color="green">{v}</Tag> : '—'),
     },
     {
       title: '步数',
@@ -335,7 +332,11 @@ export function TracePage({ system }: { system: ConnectedSystem }) {
       key: 'action',
       width: 72,
       render: (_, row) => (
-        <Button type="link" size="small" onClick={() => void openDetail(row.id)}>
+        <Button
+          type="link"
+          size="small"
+          onClick={() => void openDetail(row.id)}
+        >
           详情
         </Button>
       ),
@@ -488,9 +489,7 @@ function TaskDetailBody({ detail }: { detail: RuntimeTraceTurnDetail }) {
         ) : null}
         {detail.engine ? <Tag>{detail.engine}</Tag> : null}
         <Tag>{detail.stepCount ?? steps.length} 步</Tag>
-        {detail.durationMs != null ? (
-          <Tag>{detail.durationMs}ms</Tag>
-        ) : null}
+        {detail.durationMs != null ? <Tag>{detail.durationMs}ms</Tag> : null}
         {detail.error ? <Tag color="red">error</Tag> : null}
       </Space>
 
@@ -547,9 +546,7 @@ function TaskDetailBody({ detail }: { detail: RuntimeTraceTurnDetail }) {
               {step.decisionType ? (
                 <Tag color="green">{step.decisionType}</Tag>
               ) : null}
-              {step.durationMs != null ? (
-                <Tag>{step.durationMs}ms</Tag>
-              ) : null}
+              {step.durationMs != null ? <Tag>{step.durationMs}ms</Tag> : null}
               <Typography.Text type="secondary" className="text-12px">
                 {formatTime(step.startedAt)}
               </Typography.Text>
@@ -563,7 +560,10 @@ function TaskDetailBody({ detail }: { detail: RuntimeTraceTurnDetail }) {
               </Typography.Paragraph>
             ) : null}
             {step.events.length === 0 ? (
-              <Empty description="无事件" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+              <Empty
+                description="无事件"
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+              />
             ) : (
               step.events.map((ev) => <EventPanel key={ev.id} event={ev} />)
             )}

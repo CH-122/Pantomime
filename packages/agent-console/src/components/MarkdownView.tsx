@@ -18,7 +18,13 @@ const sanitizeSchema = {
       'className',
       'style',
     ],
-    a: [...(defaultSchema.attributes?.a ?? []), 'href', 'title', 'target', 'rel'],
+    a: [
+      ...(defaultSchema.attributes?.a ?? []),
+      'href',
+      'title',
+      'target',
+      'rel',
+    ],
     code: [...(defaultSchema.attributes?.code ?? []), 'className'],
   },
 };

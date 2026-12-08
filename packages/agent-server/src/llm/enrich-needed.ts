@@ -110,9 +110,7 @@ export function buildEnrichResponse(need: EnrichNeed): ChatResponse {
   };
   return {
     decision,
-    reply:
-      need.reply ||
-      '当前页面信息还不完整，我先补充查看页面结构，再继续。',
+    reply: need.reply || '当前页面信息还不完整，我先补充查看页面结构，再继续。',
   };
 }
 
@@ -145,7 +143,8 @@ export function maybeUpgradeGiveUpToEnrich(
       return buildEnrichResponse({
         needed: true,
         reason: 'missing_overlay_after_click',
-        reply: '点击后还没看到表单或对话框，我先补充查看弹层和卡片区域，再继续。',
+        reply:
+          '点击后还没看到表单或对话框，我先补充查看弹层和卡片区域，再继续。',
         focus: extractFocus(request.message),
       });
     }
@@ -204,9 +203,7 @@ function looksLikeGiveUp(reply: string): boolean {
   );
 }
 
-export function snapshotHasActionHint(
-  snap: PageSnapshot | undefined,
-): boolean {
+export function snapshotHasActionHint(snap: PageSnapshot | undefined): boolean {
   if (!snap) return false;
   return (snap.tree ?? []).some(
     (n) => n.clickable || n.category === 'action' || n.hiddenUntilHover,

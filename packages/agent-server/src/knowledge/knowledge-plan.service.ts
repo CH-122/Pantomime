@@ -44,7 +44,10 @@ export class KnowledgePlanService {
     private readonly openai: OpenAiClient,
   ) {}
 
-  async plan(platformId: string, message: string): Promise<KnowledgePlanResult> {
+  async plan(
+    platformId: string,
+    message: string,
+  ): Promise<KnowledgePlanResult> {
     const row = await this.drafts.findOne({ where: { platformId } });
     if (!row) {
       throw new NotFoundException('尚无知识草稿，请先上传并抽取文档');
@@ -68,7 +71,8 @@ export class KnowledgePlanService {
     };
     return this.planFromDraft(pkg.platformId, message, draft, {
       allowLlmMatch: options.allowLlmMatch ?? true,
-      emptyMessageHint: options.emptyMessageHint ?? '缺少用户目标，无法匹配知识节点',
+      emptyMessageHint:
+        options.emptyMessageHint ?? '缺少用户目标，无法匹配知识节点',
     });
   }
 
@@ -96,16 +100,17 @@ export class KnowledgePlanService {
 
     const intent = await this.resolveIntent(raw, warnings);
 
-    let matched = pickFeature(raw, draft.graph.nodes, draft.graph.edges, intent);
+    let matched = pickFeature(
+      raw,
+      draft.graph.nodes,
+      draft.graph.edges,
+      intent,
+    );
     let matchVia: 'rules' | 'llm' | null = matched ? 'rules' : null;
 
     if (!matched && allowLlmMatch && this.openai.isConfigured()) {
       try {
-        matched = await this.pickFeatureByLlm(
-          raw,
-          draft.graph.nodes,
-          intent,
-        );
+        matched = await this.pickFeatureByLlm(raw, draft.graph.nodes, intent);
         if (matched) matchVia = 'llm';
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -168,7 +173,8 @@ export class KnowledgePlanService {
 
     const steps =
       intent === 'list'
-        ? isHomeHubListQuery(raw) || looksLikeHomeHubNode(matched, draft.graph.nodes)
+        ? isHomeHubListQuery(raw) ||
+          looksLikeHomeHubNode(matched, draft.graph.nodes)
           ? buildHomeHubListSteps(
               matched,
               draft.graph.nodes,
@@ -231,7 +237,9 @@ export class KnowledgePlanService {
     try {
       const intent = await this.classifyIntentByLlm(message);
       if (intent) {
-        warnings.push(`意图由大模型判定为「${intent === 'list' ? '清单' : '操作'}」`);
+        warnings.push(
+          `意图由大模型判定为「${intent === 'list' ? '清单' : '操作'}」`,
+        );
         return intent;
       }
     } catch (err) {
@@ -329,9 +337,7 @@ function usableDraft(row: KnowledgeGraphDraftEntity): KnowledgeGraphDraft {
   const nodeIds = new Set(nodes.map((n) => n.id));
   const edges = row.graph.edges.filter(
     (e) =>
-      e.reviewStatus !== 'rejected' &&
-      nodeIds.has(e.from) &&
-      nodeIds.has(e.to),
+      e.reviewStatus !== 'rejected' && nodeIds.has(e.from) && nodeIds.has(e.to),
   );
   const pageMentions = row.pageMentions.filter(
     (m) => m.reviewStatus !== 'rejected',
@@ -632,8 +638,7 @@ function preferListRootWithChildren(
     if (msg.includes('首页') && titleKey.includes('首页')) score += 12;
     // 若 matched 是该节点的 contains 子节点，优先用父级作清单根
     const isParent = edges.some(
-      (e) =>
-        e.rel === 'contains' && e.from === node.id && e.to === matched.id,
+      (e) => e.rel === 'contains' && e.from === node.id && e.to === matched.id,
     );
     if (isParent) score += 15;
 
@@ -771,8 +776,10 @@ function buildHomeHubListSteps(
     } else {
       listedIds.add(page.featureId);
       const path =
-        page.routes?.map((r) => r.hintedPath).filter(Boolean).join('、') ||
-        '路由见知识库';
+        page.routes
+          ?.map((r) => r.hintedPath)
+          .filter(Boolean)
+          .join('、') || '路由见知识库';
       ordered.push(
         toStep(
           order++,
@@ -795,12 +802,7 @@ function buildHomeHubListSteps(
       if (listedIds.has(f.featureId)) continue;
       listedIds.add(f.featureId);
       ordered.push(
-        toStep(
-          order++,
-          'module',
-          f,
-          `「${page.title}」下入口/功能（知识库）`,
-        ),
+        toStep(order++, 'module', f, `「${page.title}」下入口/功能（知识库）`),
       );
       featListed += 1;
       if (featListed >= 10) {
@@ -818,8 +820,7 @@ function buildHomeHubListSteps(
     );
   } else if (
     variants.every(
-      (p) =>
-        !edges.some((e) => e.rel === 'contains' && e.from === p.id),
+      (p) => !edges.some((e) => e.rel === 'contains' && e.from === p.id),
     )
   ) {
     warnings.push(
@@ -852,10 +853,7 @@ function buildListSteps(
     (e) => e.rel === 'contains' && e.from === target.id,
   );
 
-  function listChild(
-    n: KnowledgeGraphFeatureNode,
-    note: string,
-  ): void {
+  function listChild(n: KnowledgeGraphFeatureNode, note: string): void {
     if (listedIds.has(n.featureId)) return;
     listedIds.add(n.featureId);
     ordered.push(toStep(order++, 'module', n, note));
@@ -932,17 +930,14 @@ function buildOperateSteps(
     if (!n) continue;
     const kind = nodeKind(n);
     if (kind !== 'page' && kind !== 'module') continue;
-    const note =
-      kind === 'page'
-        ? '建议先进入该页面'
-        : '建议先进入该模块';
+    const note = kind === 'page' ? '建议先进入该页面' : '建议先进入该模块';
     pushStep('entry', n, note);
   }
 
   const routeHint = hintedPathFromPageAncestors(target, entryChain, byId);
-  const mentionHint = pageMentions.find((m) =>
-    Boolean(m.hintedPath?.trim()),
-  )?.hintedPath?.trim();
+  const mentionHint = pageMentions
+    .find((m) => Boolean(m.hintedPath?.trim()))
+    ?.hintedPath?.trim();
   const hintedPath = routeHint ?? mentionHint;
 
   if (hintedPath && entryChain.length === 0) {
@@ -959,11 +954,7 @@ function buildOperateSteps(
     }
   }
 
-  const prereqIds = collectPrerequisites(
-    target.id,
-    edges,
-    PREREQ_EXPAND_DEPTH,
-  );
+  const prereqIds = collectPrerequisites(target.id, edges, PREREQ_EXPAND_DEPTH);
   for (const id of prereqIds) {
     const n = byId.get(id);
     if (!n) continue;

@@ -19,7 +19,9 @@ export function isSubmitLikeAct(act?: AgentAct): boolean {
   return SUBMIT_NAME_RE.test(act.description ?? '');
 }
 
-export function historyStatus(entry?: ActHistoryEntry): ActResultStatus | undefined {
+export function historyStatus(
+  entry?: ActHistoryEntry,
+): ActResultStatus | undefined {
   if (!entry) return undefined;
   if (entry.status) return entry.status;
   return entry.ok ? 'observed' : 'failed';
@@ -107,7 +109,8 @@ export function guardPrematureDone(
     return {
       decision: {
         type: 'ask',
-        question: '提交似乎未通过校验。请查看页上的错误提示，或告诉我如何调整。',
+        question:
+          '提交似乎未通过校验。请查看页上的错误提示，或告诉我如何调整。',
       },
       reply:
         '提交已经点过，但页面上像是还有校验或错误提示。我还不能当成完成；请看一下红字/提示，或告诉我要改什么。',
@@ -118,7 +121,8 @@ export function guardPrematureDone(
   return {
     decision: {
       type: 'ask',
-      question: '提交操作已发出，但我还不能确认是否成功。页面上是否已显示成功，还是仍有报错？',
+      question:
+        '提交操作已发出，但我还不能确认是否成功。页面上是否已显示成功，还是仍有报错？',
     },
     reply:
       '提交类操作已经发出，但我还没有可靠的成功证据，所以先不报完成，避免误报。请看一下结果，或告诉我页面上显示了什么。',
@@ -160,7 +164,8 @@ function guardInPageClickFalseDone(
   return {
     decision: {
       type: 'ask',
-      question: '刚才似乎点到了别的入口。要继续找你要的那一项，还是你指定要点哪一个？',
+      question:
+        '刚才似乎点到了别的入口。要继续找你要的那一项，还是你指定要点哪一个？',
     },
     reply:
       '我还不能确认已经点到你要的那一项，最后一步已经偏离目标，所以先不报完成。',
@@ -202,14 +207,17 @@ function guardOrdinalClickUnverifiedDone(
   return {
     decision: {
       type: 'ask',
-      question: '这一项看起来点过了，但页面上还没有明显变化。是否已经打开了正确内容，还是要换一个？',
+      question:
+        '这一项看起来点过了，但页面上还没有明显变化。是否已经打开了正确内容，还是要换一个？',
     },
     reply:
       '我点过声称的目标项，但当前页还没有弹层或成功提示，所以先不报完成。请看一下是否对，或告诉我要怎么调整。',
   };
 }
 
-function ordinalClickHasPageEvidence(snapshot: PageSnapshot | undefined): boolean {
+function ordinalClickHasPageEvidence(
+  snapshot: PageSnapshot | undefined,
+): boolean {
   if (!snapshot?.tree?.length) return false;
   for (const n of snapshot.tree) {
     const role = (n.role || '').toLowerCase();

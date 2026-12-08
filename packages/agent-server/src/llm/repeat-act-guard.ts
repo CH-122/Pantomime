@@ -59,15 +59,15 @@ export function applyRepeatActGuard(
     return {
       ...explored,
       reply:
-        explored.reply?.trim() ||
-        '刚才那个入口没有进展，我换一个控件继续。',
+        explored.reply?.trim() || '刚才那个入口没有进展，我换一个控件继续。',
     };
   }
 
   return {
     decision: {
       type: 'ask',
-      question: '当前页多次尝试同一入口仍无进展，请指出正确按钮，或刷新后再试。',
+      question:
+        '当前页多次尝试同一入口仍无进展，请指出正确按钮，或刷新后再试。',
       missingParams: [],
     },
     reply:

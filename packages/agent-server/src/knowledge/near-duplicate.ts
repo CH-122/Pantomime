@@ -73,10 +73,7 @@ function reduceCluster(cluster: KnowledgeGraphFeatureNode[]): {
     );
 
     // 壳层↔产品名：强制并入，摘要差异不挡合并（产品名作主）
-    if (
-      !architectureAlias &&
-      summariesConflict(merged.summary, node.summary)
-    ) {
+    if (!architectureAlias && summariesConflict(merged.summary, node.summary)) {
       remnant.push(markDuplicateConflict(node, merged.title));
       if (merged.reviewStatus !== 'accepted') {
         merged = markDuplicateConflict(merged, node.title);
@@ -190,8 +187,7 @@ function markDuplicateConflict(
   return {
     ...node,
     priority: 'P0',
-    reviewStatus:
-      node.reviewStatus === 'accepted' ? 'accepted' : 'pending',
+    reviewStatus: node.reviewStatus === 'accepted' ? 'accepted' : 'pending',
     summary: ensureConflictNote(node.summary, otherTitle),
   };
 }
@@ -292,8 +288,7 @@ export function isNearDuplicateTitle(a: string, b: string): boolean {
   // 实现隐喻 ↔ 用户可感知名：剥掉架构词后比核心，普通 Jaccard 常对不上
   if (isArchitectureProductAliasPair(a, b)) return true;
 
-  const [shorter, longer] =
-    na.length <= nb.length ? [na, nb] : [nb, na];
+  const [shorter, longer] = na.length <= nb.length ? [na, nb] : [nb, na];
   if (longer.includes(shorter)) {
     if (shorter.length >= 4) return true;
     if (shorter.length >= 2 && shorter.length / longer.length >= 0.55) {
@@ -321,10 +316,7 @@ function stripArchitectureTokens(title: string): string {
  * 一侧带实现隐喻、一侧为普通功能名，且剥掉架构词后的核心被对方标题包含
  * （或核心高度相似）→ 视为同一功能的不同叫法。
  */
-export function isArchitectureProductAliasPair(
-  a: string,
-  b: string,
-): boolean {
+export function isArchitectureProductAliasPair(a: string, b: string): boolean {
   const aArch = isArchitectureTitle(a);
   const bArch = isArchitectureTitle(b);
   if (aArch === bArch) return false;

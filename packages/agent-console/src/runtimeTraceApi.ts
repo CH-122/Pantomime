@@ -41,10 +41,7 @@ export interface RuntimeTraceTurnDetail extends RuntimeTraceTurnListItem {
   events?: RuntimeTraceEvent[];
 }
 
-async function request<T>(
-  method: string,
-  path: string,
-): Promise<T> {
+async function request<T>(method: string, path: string): Promise<T> {
   const res = await fetch(path, { method });
   const text = await res.text();
   let data: unknown = null;

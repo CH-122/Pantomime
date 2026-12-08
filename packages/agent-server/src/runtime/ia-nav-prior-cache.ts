@@ -1,6 +1,4 @@
-import type {
-  KnowledgePlanResult,
-} from '@pantomime/agent-protocol';
+import type { KnowledgePlanResult } from '@pantomime/agent-protocol';
 import {
   IA_NAV_PRIOR_TTL_SECONDS,
   iaNavPriorKey,

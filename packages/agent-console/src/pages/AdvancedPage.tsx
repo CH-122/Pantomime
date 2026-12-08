@@ -138,12 +138,14 @@ export function AdvancedPage({ system }: { system: ConnectedSystem }) {
 
   async function onConfirmMerge() {
     const absorbId =
-      mergeFromId === '__pick__' ? mergeAbsorbId : mergeFromId ?? undefined;
+      mergeFromId === '__pick__' ? mergeAbsorbId : (mergeFromId ?? undefined);
     if (!absorbId || !mergeKeepId || absorbId === mergeKeepId) return;
     setBusy(true);
     setError(null);
     try {
-      const next = await mergeKnowledgeNodes(system.id, mergeKeepId, [absorbId]);
+      const next = await mergeKnowledgeNodes(system.id, mergeKeepId, [
+        absorbId,
+      ]);
       setDraft(next);
       const keepTitle =
         next.graph.nodes.find((n) => n.id === mergeKeepId)?.title ?? '目标节点';
@@ -167,7 +169,7 @@ export function AdvancedPage({ system }: { system: ConnectedSystem }) {
   const mergePickMode = mergeFromId === '__pick__';
   const effectiveAbsorbId = mergePickMode
     ? mergeAbsorbId
-    : mergeFromId ?? undefined;
+    : (mergeFromId ?? undefined);
   const mergeFromNode = draft?.graph.nodes.find(
     (n) => n.id === effectiveAbsorbId,
   );
